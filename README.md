@@ -52,6 +52,9 @@ its administration interface.
   store, traffic shaping automation, DKIM keys, failure modes
 - [docs/sending-ips.md](docs/sending-ips.md): sending IPs, overall and
   per-provider limits per IP
+- [docs/inbound-routing.md](docs/inbound-routing.md): design proposal, not
+  implemented: inbound address rules, forwarding, an inbound email API,
+  masked addresses, and the ns8-parsedmarc integration
 
 ## Install
 

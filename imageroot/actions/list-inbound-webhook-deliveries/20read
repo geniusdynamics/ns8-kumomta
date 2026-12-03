@@ -1,0 +1,22 @@
+#!/usr/bin/env python3
+
+#
+# Copyright (C) 2026 Genius Dynamics
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+# Delivery history of the inbound webhooks and of the reports sent to
+# ns8-parsedmarc, newest first. No message content: readers can run it.
+
+import json
+import sys
+import kumomta_inbound as inbound
+
+request = {}
+try:
+    request = json.load(sys.stdin) or {}
+except ValueError:
+    pass
+json.dump({"deliveries": inbound.list_deliveries(webhook_id=request.get("webhook_id") or None,
+                                                 owner=request.get("owner"), limit=request.get("limit") or 100,
+                                                 target=request.get("target") or None)}, fp=sys.stdout)

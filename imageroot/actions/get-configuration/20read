@@ -13,6 +13,7 @@ import os
 import sys
 import agent
 import kumomta_ns8 as kumo
+import kumomta_inbound as inbound
 from kumomta_peer_access import approved_peers
 
 settings = kumo.load_settings()
@@ -38,7 +39,7 @@ owned = {}
 for dom in settings["domains"]:
     if dom.get("owner"):
         owned[dom["owner"]] = owned.get(dom["owner"], 0) + 1
-config["integrations"] = [dict({"tenant_prefix": "", "max_domains": 0}, **i, password_set=i["name"] in hashes,
+config["integrations"] = [dict({"tenant_prefix": "", "max_domains": 0, "max_addresses": 0, "max_destinations": 0}, **i, password_set=i["name"] in hashes,
                                domains_count=owned.get(i["name"], 0))
                           for i in settings["integrations"]]
 config["spf_mechanism"] = kumo.spf_mechanism(settings) if settings["hostname"] else ""
@@ -46,7 +47,13 @@ config["inbound_summary"] = {
     "rules": len(settings["inbound_rules"]),
     "destinations": len(settings["forward_destinations"]),
     "pending_destinations": sum(1 for d in settings["forward_destinations"] if d.get("status") != "verified"),
+    "webhooks": len(settings["inbound_webhooks"]),
+    "stored_messages": 0,
 }
+try:
+    config["inbound_summary"]["stored_messages"] = inbound.stats()["stored_messages"]
+except Exception:
+    pass  # no store yet, or not readable: the counters stay 0
 config["api_endpoints"] = {
     "inject": f"https://{settings['api_host']}/api/inject/v1",
     "domains": f"https://{settings['api_host']}/api/v1/domains",

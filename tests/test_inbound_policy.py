@@ -186,7 +186,9 @@ class InboundPolicyTest(unittest.TestCase):
         self.assertEqual(result["DATA"][0], 250)
         time.sleep(3)
         copies = [m for m in self.bench.sink.messages if f"Subject: {subject}\r\n" in m["data"]]
-        self.assertEqual(len(copies), 2)
+        # Both aliases forward to me@dest.test: one copy, not one per alias
+        self.assertEqual(len(copies), 1)
+        self.assertEqual(copies[0]["recipients"], ["me@dest.test"])
 
     # -- SRS addresses --------------------------------------------------------
 

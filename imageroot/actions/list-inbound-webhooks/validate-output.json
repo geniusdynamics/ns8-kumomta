@@ -1,0 +1,49 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Inbound webhook endpoints",
+    "$id": "http://nethserver.org/json-schema/task/output/kumomta/list-inbound-webhooks",
+    "type": "object",
+    "required": [
+        "webhooks"
+    ],
+    "properties": {
+        "webhooks": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string"
+                    },
+                    "url": {
+                        "type": "string"
+                    },
+                    "owner": {
+                        "type": "string"
+                    },
+                    "description": {
+                        "type": "string"
+                    },
+                    "enabled": {
+                        "type": "boolean"
+                    },
+                    "created": {
+                        "type": "string"
+                    },
+                    "rules": {
+                        "type": "array",
+                        "items": {
+                            "type": "string"
+                        }
+                    },
+                    "last_status": {
+                        "type": "string"
+                    },
+                    "last_delivery_at": {
+                        "type": "string"
+                    }
+                }
+            }
+        }
+    }
+}

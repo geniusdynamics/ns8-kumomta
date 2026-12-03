@@ -1,0 +1,18 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Removed",
+    "$id": "http://nethserver.org/json-schema/task/output/kumomta/delete-inbound-message",
+    "type": "object",
+    "required": [
+        "id",
+        "removed"
+    ],
+    "properties": {
+        "id": {
+            "type": "string"
+        },
+        "removed": {
+            "type": "boolean"
+        }
+    }
+}

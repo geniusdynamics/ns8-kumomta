@@ -147,7 +147,7 @@ class ClusterDkimTest(unittest.TestCase):
             handler_type = runpy.run_path(str(ROOT / "imageroot/bin/kumomta-api"))["Handler"]
         handler = object.__new__(handler_type)
         handler.path = "/api/v1/domains"
-        handler.authenticate = Mock(return_value={"name": "platform"})
+        handler.authenticate = Mock(return_value={"name": "platform", "scopes": ["domains"]})
         handler.reply = Mock()
         data = {"domain": DOMAIN, "selector": SELECTOR}
         handler.body = Mock(return_value=data)

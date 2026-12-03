@@ -12,6 +12,7 @@ import json
 import sys
 import agent
 import kumomta_ns8 as kumo
+import kumomta_inbound as inbound
 
 request = json.load(sys.stdin)
 with kumo.settings_lock():
@@ -24,4 +25,5 @@ with kumo.settings_lock():
         sys.exit(3)
     kumo.save_settings(settings)
     kumo.apply_policy()
+inbound.forget_rule(rule["id"])
 json.dump({"id": rule["id"], "removed": True}, fp=sys.stdout)

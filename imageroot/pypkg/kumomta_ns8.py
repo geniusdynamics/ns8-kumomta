@@ -62,7 +62,9 @@ API_USER = "ns8-admin"
 METRICS_USER = "metrics"
 RESERVED_NAMES = [API_USER, METRICS_USER]
 SETTINGS_LOCK = ".settings.lock"
-INTEGRATION_SCOPES = ["inject", "smtp", "domains"]
+# inbound: inbound webhooks; aliases: address rules and destinations;
+# messages: stored inbound messages (docs/inbound-api.md)
+INTEGRATION_SCOPES = ["inject", "smtp", "domains", "inbound", "aliases", "messages"]
 DOMAIN_STATUSES = ["pending", "verified", "failed"]
 RETURN_PATH_PREFIX = "bounces"   # <prefix>.<domain> CNAME <bounce_domain>
 
@@ -170,6 +172,21 @@ DEFAULTS = {
     "srs_domain": "",
     "forward_arc_domain": "",
     "forward_max_received": 25,
+    # Masked addresses (docs/masked-addresses.md): domain of the reverse
+    # aliases the senders see; a sending domain (its DKIM key signs the
+    # rewritten messages). Empty disables reply-through
+    "reply_domain": "",
+    # Inbound email API (docs/inbound-api.md): retention of the stored
+    # messages, largest attachment served, Rspamd scan of inbound mail
+    # (rspamd_url of the submission guardrails)
+    "inbound_retention_days": 30,
+    "inbound_max_attachment_mb": 10,
+    "inbound_spam_check": False,
+    # ns8-parsedmarc (docs/parsedmarc.md): report addresses of the DNS
+    # records, instance that receives the reports of "parsedmarc" rules
+    "dmarc_reports_address": "",
+    "tls_reports_address": "",
+    "parsedmarc_module": "",
 }
 
 # Settings managed by their own actions (and later the HTTPS API), never by
@@ -182,6 +199,9 @@ MANAGED_DEFAULTS = {
     # [{id, address, status, owner, created, verified_at, token_sha256,
     #   token_expires}]: the token hash never leaves settings.json
     "forward_destinations": [],
+    # [{id, url, owner, description, enabled, created}]: the signing
+    # secret is a 0600 file, secrets/inbound_webhook_<id>
+    "inbound_webhooks": [],
 }
 
 # configure-module fields that are secrets: written to state/secrets or
@@ -1205,9 +1225,16 @@ def remove_domain(settings, domain, owner=None):
 # --------------------------------------------------------------------------
 
 RULE_MATCHES = ["exact", "prefix", "suffix", "catch_all"]
-RULE_ACTIONS = ["forward", "relay", "reject", "drop"]
+RULE_ACTIONS = ["forward", "relay", "reject", "drop", "store", "webhook", "parsedmarc"]
+# Actions that keep the message in the inbound store (kumomta-api)
+STORING_ACTIONS = ["store", "webhook", "parsedmarc"]
 DESTINATION_STATUSES = ["pending", "verified"]
-MAX_RULE_DESTINATIONS = 1       # one forwarding destination per rule for now
+MAX_RULE_DESTINATIONS = 10      # forwarding destinations of one rule
+MAX_RULE_MESSAGES = 1000000     # largest max_messages
+GENERATED_LENGTH = 6            # random characters of a generated local part
+GENERATED_ALPHABET = "abcdefghijkmnpqrstuvwxyz23456789"   # no 0/o, 1/l
+INTERNAL_TOKEN = "internal_token"   # kumod -> kumomta-api, secrets/, 0600
+WEBHOOK_SECRET_PREFIX = "inbound_webhook_"
 DESTINATION_TOKEN_TTL = 24 * 3600
 SRS_KEY = "srs_key"             # under state/secrets, 0600
 SRS_MAX_AGE_DAYS = 21           # how long a rewritten sender accepts bounces
@@ -1251,10 +1278,14 @@ def inbound_rule_domains(settings):
     return sorted({r["domain"] for r in settings["inbound_rules"]})
 
 
+def find_webhook(settings, webhook_id):
+    return next((w for w in settings["inbound_webhooks"] if w["id"] == webhook_id), None)
+
+
 def reserved_inbound_domains(settings):
-    """Domains a rule cannot use: the SRS and bounce domains of this MTA"""
+    """Domains a rule cannot use: the SRS, reply and bounce domains"""
     reserved = set()
-    for key in ("srs_domain", "bounce_domain"):
+    for key in ("srs_domain", "reply_domain", "bounce_domain"):
         if settings.get(key):
             reserved.add(settings[key])
     if settings.get("bounce_domain"):
@@ -1265,11 +1296,9 @@ def reserved_inbound_domains(settings):
 def normalize_rule(settings, data, current=None):
     """Validated rule from the request data, merged over the current rule
     when updating. Raises InboundError"""
-    rule = dict(current or {"id": "", "domain": "", "match": "exact", "local_part": "", "action": "forward",
-                            "destinations": [], "enabled": True, "expires_at": "", "label": "",
-                            "owner": "", "tenant": "", "created": ""})
-    for key in ("domain", "match", "local_part", "action", "destinations", "enabled", "expires_at",
-                "label", "owner", "tenant"):
+    rule = dict(RULE_DEFAULTS)
+    rule.update(current or {})
+    for key in RULE_FIELDS:
         if key in data:
             rule[key] = data[key]
     rule["domain"] = str(rule["domain"] or "").lower().rstrip(".")
@@ -1279,7 +1308,15 @@ def normalize_rule(settings, data, current=None):
     rule["owner"] = str(rule["owner"] or "")
     rule["expires_at"] = str(rule["expires_at"] or "")
     rule["enabled"] = bool(rule["enabled"])
-    rule["destinations"] = [str(d) for d in (rule["destinations"] or [])]
+    rule["destinations"] = list(dict.fromkeys(str(d) for d in (rule["destinations"] or [])))
+    rule["webhook_id"] = str(rule["webhook_id"] or "")
+    rule["reply_through"] = bool(rule["reply_through"])
+    try:
+        rule["max_messages"] = int(rule["max_messages"] or 0)
+    except (TypeError, ValueError):
+        raise InboundError("invalid_max_messages", "max_messages", str(rule["max_messages"])) from None
+    if not 0 <= rule["max_messages"] <= MAX_RULE_MESSAGES:
+        raise InboundError("invalid_max_messages", "max_messages", str(rule["max_messages"]))
 
     if not DOMAIN_RE.match(rule["domain"]) or rule["domain"].startswith("*."):
         raise InboundError("invalid_domain", "domain", rule["domain"])
@@ -1313,8 +1350,26 @@ def normalize_rule(settings, data, current=None):
             dest = find_destination(settings, dest_id)
             if not dest or (dest.get("owner") or "") != rule["owner"]:
                 raise InboundError("destination_not_found", "destinations", dest_id)
+        if rule["reply_through"]:
+            if not settings.get("reply_domain"):
+                raise InboundError("reply_domain_required", "reply_through", "true")
+            if not find_domain(settings, rule["domain"]):
+                # The replies leave from the masked address: its domain signs them
+                raise InboundError("alias_domain_not_sending", "reply_through", rule["domain"])
     else:
         rule["destinations"] = []
+        rule["reply_through"] = False
+    if rule["action"] == "webhook":
+        hook = find_webhook(settings, rule["webhook_id"])
+        if not hook or (hook.get("owner") or "") != rule["owner"]:
+            raise InboundError("webhook_not_found", "webhook_id", rule["webhook_id"])
+    else:
+        rule["webhook_id"] = ""
+    if rule["action"] == "parsedmarc":
+        if not settings.get("parsedmarc_module"):
+            raise InboundError("parsedmarc_module_required", "action", rule["action"])
+        if rule["owner"]:
+            raise InboundError("invalid_action", "action", rule["action"])
     if rule["action"] == "relay" and rule["domain"] not in [r["domain"] for r in settings["inbound_routes"]]:
         raise InboundError("inbound_route_required", "action", rule["domain"])
 
@@ -1325,9 +1380,40 @@ def normalize_rule(settings, data, current=None):
     return rule
 
 
+RULE_FIELDS = ("domain", "match", "local_part", "action", "destinations", "enabled", "expires_at",
+               "label", "owner", "tenant", "webhook_id", "max_messages", "reply_through")
+RULE_DEFAULTS = {"id": "", "domain": "", "match": "exact", "local_part": "", "action": "forward",
+                 "destinations": [], "enabled": True, "expires_at": "", "label": "", "owner": "",
+                 "tenant": "", "created": "", "webhook_id": "", "max_messages": 0,
+                 "reply_through": False, "limit_reached": False}
+
+
+def generated_local_part(settings, domain, prefix=""):
+    """A random local part not used by another exact rule of the domain:
+    <prefix>.<random> or <random>"""
+    prefix = str(prefix or "").lower().strip(".")
+    taken = {r["local_part"] for r in settings["inbound_rules"] if r["domain"] == domain and r["match"] == "exact"}
+    for _ in range(50):
+        token = "".join(secrets.choice(GENERATED_ALPHABET) for _ in range(GENERATED_LENGTH))
+        candidate = f"{prefix}.{token}" if prefix else token
+        if candidate not in taken:
+            return candidate
+    raise InboundError("rule_exists", "local_part", prefix)
+
+
 def add_rule(settings, data):
-    """Add an inbound rule. The caller holds settings_lock() and saves the
-    settings. Raises InboundError"""
+    """Add an inbound rule. With "generate", the local part is random
+    (local_part is then an optional prefix). The caller holds
+    settings_lock() and saves the settings. Raises InboundError"""
+    data = dict(data)
+    if data.pop("generate", False):
+        if data.get("match", "exact") != "exact":
+            raise InboundError("invalid_match", "match", str(data.get("match")))
+        prefix = str(data.get("local_part") or "")
+        if prefix and not LOCAL_PART_RE.match(prefix.lower()):
+            raise InboundError("invalid_local_part", "local_part", prefix)
+        domain = str(data.get("domain") or "").lower().rstrip(".")
+        data["local_part"] = generated_local_part(settings, domain, prefix)
     rule = normalize_rule(settings, data)
     rule["id"] = "r" + secrets.token_hex(6)
     rule["created"] = utcnow()
@@ -1339,8 +1425,11 @@ def update_rule(settings, rule_id, data, owner=None):
     current = find_rule(settings, rule_id)
     if not current or (owner is not None and (current.get("owner") or "") != owner):
         raise InboundError("rule_not_found", "id", rule_id)
-    data = {k: v for k, v in data.items() if k != "owner"}   # ownership never moves
+    data = {k: v for k, v in data.items() if k not in ("owner", "generate")}   # ownership never moves
     rule = normalize_rule(settings, data, current)
+    if data.get("enabled") or "max_messages" in data:
+        # Enabled again, or a new limit: count from the stored counter again
+        rule["limit_reached"] = False
     settings["inbound_rules"] = [rule if r["id"] == rule_id else r for r in settings["inbound_rules"]]
     return rule
 
@@ -1369,6 +1458,8 @@ def rule_state(settings, rule, now=None):
     now = time.time() if now is None else now
     if not rule.get("enabled", True):
         return "disabled"
+    if rule.get("limit_reached"):
+        return "limit_reached"
     expires = parse_utc(rule.get("expires_at") or "")
     if expires is not None and expires <= now:
         return "expired"
@@ -1379,10 +1470,16 @@ def rule_state(settings, rule, now=None):
     return "active"
 
 
-def rule_view(settings, rule):
-    """Public view of a rule: the destinations with their address and status"""
-    view = {k: rule.get(k) for k in ("id", "domain", "match", "local_part", "action", "enabled",
-                                     "expires_at", "label", "owner", "tenant", "created")}
+def rule_view(settings, rule, counters=None):
+    """Public view of a rule: the destinations with their address and
+    status, the message counter of the inbound store (counters: {rule id:
+    (count, last time)})"""
+    view = {k: rule.get(k, RULE_DEFAULTS.get(k)) for k in (
+        "id", "domain", "match", "local_part", "action", "enabled", "expires_at", "label", "owner",
+        "tenant", "created", "webhook_id", "max_messages", "reply_through")}
+    count, last = (counters or {}).get(rule["id"], (0, ""))
+    view["message_count"] = int(count)
+    view["last_message_at"] = last or ""
     view["address"] = rule_address(rule)
     view["state"] = rule_state(settings, rule)
     view["destinations"] = []
@@ -1460,6 +1557,145 @@ def remove_destination(settings, dest_id, owner=None):
         raise InboundError("destination_in_use", "id", ",".join(users))
     settings["forward_destinations"] = [d for d in settings["forward_destinations"] if d["id"] != dest_id]
     return dest
+
+
+def webhook_secret_name(webhook_id):
+    return WEBHOOK_SECRET_PREFIX + webhook_id
+
+
+def webhook_view(settings, hook, last=None):
+    """Public view of an inbound webhook endpoint: never its secret.
+    last: {webhook id: (status, time)} of the latest deliveries"""
+    view = {k: hook.get(k, "") for k in ("id", "url", "owner", "description", "created")}
+    view["enabled"] = bool(hook.get("enabled", True))
+    view["rules"] = [r["id"] for r in settings["inbound_rules"] if r.get("webhook_id") == hook["id"]]
+    status, when = (last or {}).get(hook["id"], ("", ""))
+    view["last_status"] = status or ""
+    view["last_delivery_at"] = when or ""
+    return view
+
+
+def check_webhook_url(url):
+    url = str(url or "").strip()
+    if not re.match(r"^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[^\s]*)?$", url) or len(url) > 2048:
+        raise InboundError("invalid_url", "url", url)
+    return url
+
+
+def add_webhook(settings, url, owner="", description=""):
+    """Add an inbound webhook endpoint. Returns (webhook, secret): the
+    secret is shown once and kept in a 0600 file. The caller holds
+    settings_lock() and saves the settings. Raises InboundError"""
+    url = check_webhook_url(url)
+    if owner and owner not in [i["name"] for i in settings["integrations"]]:
+        raise InboundError("integration_not_found", "owner", owner)
+    description = str(description or "")
+    if len(description) > 256:
+        raise InboundError("invalid_description", "description", description[:32])
+    hook = {"id": "w" + secrets.token_hex(6), "url": url, "owner": owner or "",
+            "description": description, "enabled": True, "created": utcnow()}
+    secret = "whsec_" + secrets.token_urlsafe(32)
+    write_secret(webhook_secret_name(hook["id"]), secret)
+    settings["inbound_webhooks"] = settings["inbound_webhooks"] + [hook]
+    return hook, secret
+
+
+def update_webhook(settings, webhook_id, data, owner=None):
+    """Change url, description, enabled; rotate_secret returns a new
+    secret. Returns (webhook, secret or None). Raises InboundError"""
+    hook = find_webhook(settings, webhook_id)
+    if not hook or (owner is not None and (hook.get("owner") or "") != owner):
+        raise InboundError("webhook_not_found", "id", webhook_id)
+    if "url" in data:
+        hook["url"] = check_webhook_url(data["url"])
+    if "description" in data:
+        description = str(data["description"] or "")
+        if len(description) > 256:
+            raise InboundError("invalid_description", "description", description[:32])
+        hook["description"] = description
+    if "enabled" in data:
+        hook["enabled"] = bool(data["enabled"])
+    secret = None
+    if data.get("rotate_secret"):
+        secret = "whsec_" + secrets.token_urlsafe(32)
+        write_secret(webhook_secret_name(hook["id"]), secret)
+    return hook, secret
+
+
+def remove_webhook(settings, webhook_id, owner=None):
+    hook = find_webhook(settings, webhook_id)
+    if not hook or (owner is not None and (hook.get("owner") or "") != owner):
+        raise InboundError("webhook_not_found", "id", webhook_id)
+    users = [r["id"] for r in settings["inbound_rules"] if r.get("webhook_id") == webhook_id]
+    if users:
+        raise InboundError("webhook_in_use", "id", ",".join(users))
+    settings["inbound_webhooks"] = [w for w in settings["inbound_webhooks"] if w["id"] != webhook_id]
+    remove_secret(webhook_secret_name(webhook_id))
+    return hook
+
+
+def ensure_internal_token():
+    """Secret of the internal endpoints of kumomta-api (kumod -> daemon,
+    on the loopback), generated once"""
+    token = read_secret(INTERNAL_TOKEN)
+    if not token:
+        token = genpw(48)
+        write_secret(INTERNAL_TOKEN, token)
+    return token
+
+
+def internal_url(path=""):
+    """Base URL of the internal endpoints of kumomta-api"""
+    port = daemon_port()
+    return f"http://127.0.0.1:{port}/internal{path}" if port else ""
+
+
+def alias_disable_token(rule_id):
+    """Token of the disable link of a masked address: the rule id and an
+    HMAC of it (key: the internal token), so the link needs no storage"""
+    mac = hmac.new(ensure_internal_token().encode(), ("disable:" + rule_id).encode(), hashlib.sha256).digest()
+    return f"{rule_id}.{base64.b32encode(mac).decode()[:24].lower()}"
+
+
+def check_alias_disable_token(token):
+    """Rule id of a valid disable token, or None"""
+    rule_id, _, _ = str(token or "").partition(".")
+    if not re.match(r"^r[0-9a-f]{12}$", rule_id):
+        return None
+    return rule_id if hmac.compare_digest(alias_disable_token(rule_id), str(token)) else None
+
+
+def alias_disable_url(settings, rule_id):
+    if not settings.get("api_host"):
+        return ""
+    return f"https://{settings['api_host']}/api/v1/alias/{alias_disable_token(rule_id)}"
+
+
+def reverse_entry(settings, entry):
+    """Reverse alias as the policy sees it: masked address, contact, the
+    verified destinations of the rule, enabled while the rule is active"""
+    rule = find_rule(settings, entry["rule_id"])
+    destinations = []
+    if rule:
+        destinations = [d["address"] for d in (find_destination(settings, i) for i in rule["destinations"])
+                        if d and d.get("status") == "verified"]
+    enabled = bool(rule and rule.get("reply_through") and rule_state(settings, rule) == "active"
+                   and settings.get("reply_domain"))
+    return {"token": entry["token"], "rule_id": entry["rule_id"], "alias": entry["alias"],
+            "contact": entry["contact"], "destinations": destinations, "enabled": enabled}
+
+
+def disable_rule(settings, rule_id, limit_reached=False):
+    """Disable a rule (disable link) or mark its limit reached. Returns the
+    rule or None. The caller holds settings_lock() and saves"""
+    rule = find_rule(settings, rule_id)
+    if not rule:
+        return None
+    if limit_reached:
+        rule["limit_reached"] = True
+    else:
+        rule["enabled"] = False
+    return rule
 
 
 def confirmation_url(settings, token):
@@ -1557,30 +1793,37 @@ def srs_decode(key, local_part, now=None):
 
 def inbound_policy_data(settings, now=None):
     """Content of inbound_rules.toml: the active rules by domain and match
-    type, with their forwarding addresses. Disabled and expired rules are
-    left out, so their addresses answer 550; an expiry still in the future
+    type, with their forwarding addresses. Disabled and expired rules, and
+    rules that reached max_messages, are left out, so their addresses answer 550; an expiry still in the future
     is checked by the policy, which compares it with the current time.
     Forward rules without a verified destination are rendered as
     "unverified": the policy answers 450, so senders retry while the
     destination is confirmed."""
     now = time.time() if now is None else now
     domains = {}
+    by_id = {}
     for rule in settings["inbound_rules"]:
         # The domain stays listed even when all its rules are inactive:
         # the policy still owns it and answers 550 instead of relaying
         dom = domains.setdefault(rule["domain"], {"exact": {}, "prefix": [], "suffix": []})
         state = rule_state(settings, rule, now)
-        if state in ("disabled", "expired"):
+        if state in ("disabled", "limit_reached", "expired"):
             continue
-        entry = {"id": rule["id"], "action": rule["action"], "tenant": rule.get("tenant") or ""}
+        entry = {"id": rule["id"], "action": rule["action"], "tenant": rule.get("tenant") or "",
+                 "address": rule_address(rule)}
+        if rule.get("max_messages"):
+            entry["max_messages"] = int(rule["max_messages"])
         if rule["action"] == "forward":
             if state == "unverified":
                 entry["action"] = "unverified"
             entry["to"] = [d["address"] for d in (find_destination(settings, i) for i in rule["destinations"])
                            if d and d.get("status") == "verified"]
+            if rule.get("reply_through") and settings.get("reply_domain"):
+                entry["reply_through"] = True
         expires = parse_utc(rule.get("expires_at") or "")
         if expires is not None:
             entry["expires"] = expires
+        by_id[rule["id"]] = entry
         if rule["match"] == "exact":
             dom["exact"][rule["local_part"]] = entry
         elif rule["match"] == "catch_all":
@@ -1595,6 +1838,13 @@ def inbound_policy_data(settings, now=None):
         "srs_domain": settings.get("srs_domain") or "",
         "max_received": int(settings.get("forward_max_received") or 25),
         "domain": domains,
+        # Forwarded copies (smtp_server_data fan-out) find their rule here
+        "rule": by_id,
+        "reply_domain": settings.get("reply_domain") or "",
+        "spam_check": bool(settings.get("inbound_spam_check") and settings.get("rspamd_url")),
+        # Internal endpoints of kumomta-api: inbound store, counters,
+        # reverse aliases; the token is KEYS.internal_token
+        "internal_url": internal_url(),
     }
     arc_domain = settings.get("forward_arc_domain") or ""
     dom = find_domain(settings, arc_domain) if arc_domain else None
@@ -2489,6 +2739,8 @@ def render(settings, template_path=None):
         "webhook_signing_secret": keysource(settings, "webhook_signing", "webhook_signing_secret"),
         # HMAC key of the SRS addresses (forwarding), a local 0600 file
         "srs_key": f"{C_SECRETS}/{SRS_KEY}",
+        # Token of the internal endpoints of kumomta-api, a local 0600 file
+        "internal_token": f"{C_SECRETS}/{INTERNAL_TOKEN}",
     }
     if "redis" in init:
         # Password of the throttle store: a local 0600 file; for a manual
@@ -2655,6 +2907,7 @@ def write_config(settings, template_path=None, stamp=True):
     if settings.get("srs_domain"):
         # Before the policy refers to it: kumod reads it for each SRS address
         ensure_srs_key()
+    ensure_internal_token()
     files = render(settings, template_path)
     changed = False
     for name, content in files.items():
@@ -2742,7 +2995,8 @@ def configure_payload(settings):
     data["smtp_users"] = [{"username": name} for name in sorted(read_smtp_users())]
     data["domains"] = [{"domain": d["domain"], "selector": d["selector"], "tenant": d.get("tenant", "")}
                        for d in settings["domains"] if not d.get("owner")]
-    integration_fields = ("name", "tenant", "tenant_prefix", "scopes", "max_message_rate", "max_domains")
+    integration_fields = ("name", "tenant", "tenant_prefix", "scopes", "max_message_rate", "max_domains",
+                          "max_addresses", "max_destinations")
     data["integrations"] = [{key: i[key] for key in integration_fields if key in i}
                             for i in settings["integrations"]]
     return data

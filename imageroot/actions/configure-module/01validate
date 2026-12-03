@@ -282,6 +282,30 @@ elif any(r["action"] == "forward" for r in current["inbound_rules"]):
 arc_domain = (settings["forward_arc_domain"] or "").lower().rstrip(".")
 if arc_domain and arc_domain not in [d["domain"].lower() for d in settings["domains"]]:
     error("forward_arc_domain", settings["forward_arc_domain"], "not_a_sending_domain")
+# Masked addresses (docs/masked-addresses.md): the reply domain signs the
+# rewritten messages, so it is a sending domain
+reply_domain = (settings["reply_domain"] or "").lower().rstrip(".")
+if reply_domain:
+    if reply_domain not in [d["domain"].lower() for d in settings["domains"]]:
+        error("reply_domain", settings["reply_domain"], "not_a_sending_domain")
+    elif reply_domain in kumo.inbound_rule_domains(current):
+        error("reply_domain", settings["reply_domain"], "domain_has_inbound_rules")
+    elif reply_domain in (srs_domain, (settings["bounce_domain"] or "").lower().rstrip(".")):
+        error("reply_domain", settings["reply_domain"], "reserved_domain")
+elif any(r.get("reply_through") for r in current["inbound_rules"]):
+    error("reply_domain", "", "masked_rules_exist")
+# Inbound store and ns8-parsedmarc (docs/inbound-api.md, docs/parsedmarc.md)
+if settings["inbound_spam_check"] and not settings["rspamd_url"]:
+    error("inbound_spam_check", True, "rspamd_url_required")
+for key in ("dmarc_reports_address", "tls_reports_address"):
+    value = (settings[key] or "").strip()
+    if value and not kumo.EMAIL_RE.match(value.lower()):
+        error(key, value, "invalid_email")
+module = settings["parsedmarc_module"] or ""
+if module and not re.match(r"^parsedmarc[0-9]+$", module):
+    error("parsedmarc_module", module, "invalid_module")
+elif not module and any(r["action"] == "parsedmarc" for r in current["inbound_rules"]):
+    error("parsedmarc_module", "", "parsedmarc_rules_exist")
 if data.get("webhook_signing_secret") and len(data["webhook_signing_secret"]) < 16:
     error("webhook_signing_secret", "", "password_too_short")
 

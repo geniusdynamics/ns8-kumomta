@@ -1,0 +1,22 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Remove an inbound webhook endpoint",
+    "$id": "http://nethserver.org/json-schema/task/input/kumomta/remove-inbound-webhook",
+    "type": "object",
+    "examples": [
+        {
+            "id": "w1a2b3c4d5e6f"
+        }
+    ],
+    "required": [
+        "id"
+    ],
+    "properties": {
+        "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+        }
+    },
+    "additionalProperties": false
+}

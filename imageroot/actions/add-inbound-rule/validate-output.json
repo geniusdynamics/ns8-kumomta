@@ -53,6 +53,7 @@
             "enum": [
                 "active",
                 "disabled",
+                "limit_reached",
                 "expired",
                 "unverified"
             ]
@@ -78,6 +79,21 @@
                     }
                 }
             }
+        },
+        "webhook_id": {
+            "type": "string"
+        },
+        "max_messages": {
+            "type": "integer"
+        },
+        "message_count": {
+            "type": "integer"
+        },
+        "last_message_at": {
+            "type": "string"
+        },
+        "reply_through": {
+            "type": "boolean"
         }
     },
     "$schema": "http://json-schema.org/draft-07/schema#",

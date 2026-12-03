@@ -1,0 +1,60 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Inbound delivery",
+    "$id": "http://nethserver.org/json-schema/task/output/kumomta/replay-inbound-webhook-delivery",
+    "type": "object",
+    "required": [
+        "id",
+        "status"
+    ],
+    "properties": {
+        "id": {
+            "type": "string"
+        },
+        "target": {
+            "type": "string",
+            "enum": [
+                "webhook",
+                "parsedmarc"
+            ]
+        },
+        "webhook_id": {
+            "type": "string"
+        },
+        "message_id": {
+            "type": "string"
+        },
+        "owner": {
+            "type": "string"
+        },
+        "event": {
+            "type": "string"
+        },
+        "status": {
+            "type": "string",
+            "enum": [
+                "pending",
+                "delivered",
+                "failed"
+            ]
+        },
+        "attempts": {
+            "type": "integer"
+        },
+        "last_code": {
+            "type": "integer"
+        },
+        "last_error": {
+            "type": "string"
+        },
+        "created": {
+            "type": "string"
+        },
+        "next_attempt_at": {
+            "type": "string"
+        },
+        "delivered_at": {
+            "type": "string"
+        }
+    }
+}

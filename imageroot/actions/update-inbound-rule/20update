@@ -13,6 +13,7 @@ import json
 import sys
 import agent
 import kumomta_ns8 as kumo
+import kumomta_inbound as inbound
 
 request = json.load(sys.stdin)
 rule_id = request.pop("id")
@@ -26,4 +27,4 @@ with kumo.settings_lock():
         sys.exit(3)
     kumo.save_settings(settings)
     kumo.apply_policy()
-json.dump(kumo.rule_view(settings, rule), fp=sys.stdout)
+json.dump(kumo.rule_view(settings, rule, inbound.counters()), fp=sys.stdout)

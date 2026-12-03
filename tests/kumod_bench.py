@@ -33,6 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "imageroot/pypkg"))
 with patch.dict(sys.modules, {"agent": MagicMock()}):
     import kumomta_ns8 as kumo
+    import kumomta_inbound as inbound
 
 TEMPLATE = ROOT / "imageroot/templates/init.lua"
 
@@ -154,9 +155,16 @@ class Bench:
     """kumod with the policy rendered from settings. Use as a context
     manager; self.sink holds the delivered messages."""
 
-    def __init__(self, settings=None, secrets=None, dns_zones=None):
+    def __init__(self, settings=None, secrets=None, dns_zones=None, api=False):
         self.port = free_port()
         self.http_port = free_port()
+        # api: run kumomta-api (internal endpoints, inbound store) in this
+        # process, with the bench directory as its state directory
+        self.api = api
+        self.api_port = free_port() if api else 0
+        self.api_server = None
+        self.api_module = None
+        self.cwd = None
         self.sink_port = free_port()
         self.sink_host = host_address()
         self.base = Path(tempfile.mkdtemp(prefix="kumod-bench-"))
@@ -194,11 +202,20 @@ class Bench:
         path.write_text(content) if isinstance(content, str) else path.write_bytes(content)
         os.chmod(path, mode)
 
+    def env(self):
+        env = {"TCP_PORT": str(self.http_port)}
+        if self.api:
+            env["TCP_PORTS"] = f"{self.http_port},{self.api_port}"
+        return env
+
     def render(self):
         cwd = os.getcwd()
         os.chdir(self.base)
         try:
-            with patch.dict(os.environ, {"TCP_PORT": str(self.http_port)}), \
+            if self.api and (self.base / kumo.SETTINGS_FILE).exists():
+                # kumomta-api changes settings.json: render what it holds
+                self.settings = kumo.load_settings()
+            with patch.dict(os.environ, self.env()), \
                     patch.object(kumo, "cluster_info", return_value=("", "")):
                 files = kumo.render(self.settings, str(TEMPLATE))
         finally:
@@ -235,6 +252,17 @@ class Bench:
         (self.base / "kumomta").mkdir(exist_ok=True)
         for d in ("kumomta", "secrets", "tls"):
             os.chmod(self.base / d, 0o755)
+        self.internal_token = kumo.genpw(48)
+        self._write("secrets/internal_token", self.internal_token)
+        if self.api:
+            self._write("secrets/api.env", f"KUMO_API_USER={kumo.API_USER}\nKUMO_API_PASSWORD={self.api_password}\n",
+                        0o600)
+            cwd = os.getcwd()
+            os.chdir(self.base)
+            try:
+                kumo.save_settings(self.settings)
+            finally:
+                os.chdir(cwd)
 
     def add_dkim_key(self, domain, selector):
         """Generate a DKIM key readable by kumod; returns the PEM"""
@@ -264,6 +292,8 @@ class Bench:
             "--user", "kumod",
         ], check=True, capture_output=True, text=True)
         self.container = out.stdout.strip()
+        if self.api:
+            self.start_api()
         end = time.time() + timeout
         while time.time() < end:
             try:
@@ -287,7 +317,32 @@ class Bench:
         out = subprocess.run(["docker", "logs", self.container], capture_output=True, text=True)
         return out.stdout + out.stderr
 
+    def start_api(self):
+        """kumomta-api on 127.0.0.1:api_port (kumod has the host network),
+        working in the bench directory like in the state directory"""
+        import runpy
+        from http.server import ThreadingHTTPServer
+        self.cwd = os.getcwd()
+        os.chdir(self.base)
+        os.environ.update(self.env())
+        with patch.dict(sys.modules, {"kumomta_ns8": kumo, "kumomta_inbound": inbound,
+                                      "agent": MagicMock(), "agent.tasks": MagicMock()}):
+            self.api_module = runpy.run_path(str(ROOT / "imageroot/bin/kumomta-api"))
+        self.policy_patch = patch.object(kumo, "apply_policy", side_effect=self.bump_epoch)
+        self.policy_patch.start()
+        self.api_server = ThreadingHTTPServer(("127.0.0.1", self.api_port), self.api_module["Handler"])
+        self.api_server.daemon_threads = True
+        threading.Thread(target=self.api_server.serve_forever, daemon=True).start()
+
     def stop(self):
+        if self.api_server:
+            self.api_server.shutdown()
+            self.api_server.server_close()
+            self.policy_patch.stop()
+        if self.cwd:
+            os.chdir(self.cwd)
+            for key in ("TCP_PORTS",):
+                os.environ.pop(key, None)
         if self.container:
             subprocess.run(["docker", "rm", "-f", self.container], capture_output=True)
         if self.sink:

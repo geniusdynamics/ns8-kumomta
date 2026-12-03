@@ -5,30 +5,47 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 
-# Sending domain management API of the integrations (kumomta-api.service).
+# HTTPS API of the sending platforms and inbound daemon (kumomta-api.service).
 # Listens on 127.0.0.1, second TCP port of the module; Traefik routes /api/v1
-# of the API host name here, over HTTPS. Every request needs the HTTP basic
-# credentials of an integration with the "domains" scope; an integration
-# sees and changes only the domains it added. See docs/api.md.
+# of the API host name here, over HTTPS. Requests need the HTTP basic
+# credentials of an integration; each endpoint needs a scope, and an
+# integration sees and changes only what it owns. See docs/api.md and
+# docs/inbound-api.md.
 #
 #   GET    /api/v1/whoami
-#   GET    /api/v1/domains
-#   POST   /api/v1/domains                    {"domain", "selector", "tenant", "dkim_private_key"}
-#   GET    /api/v1/domains/<domain>
-#   POST   /api/v1/domains/<domain>/validate
-#   DELETE /api/v1/domains/<domain>
+#   domains:   GET/POST /api/v1/domains, GET/DELETE /api/v1/domains/<domain>,
+#              POST /api/v1/domains/<domain>/validate
+#   aliases:   GET/POST /api/v1/addresses, GET/PATCH/DELETE /api/v1/addresses/<id>
+#              GET/POST /api/v1/destinations, GET/DELETE /api/v1/destinations/<id>,
+#              POST /api/v1/destinations/<id>/resend
+#   messages:  GET /api/v1/messages, GET/DELETE /api/v1/messages/<id>,
+#              GET /api/v1/messages/<id>/raw, GET /api/v1/messages/<id>/attachments/<n>
+#   inbound:   GET/POST /api/v1/webhooks, PATCH/DELETE /api/v1/webhooks/<id>,
+#              GET /api/v1/webhooks/<id>/deliveries,
+#              POST /api/v1/webhooks/deliveries/<id>/replay
 #
-# Without authentication, the confirmation link of a forwarding destination
-# (docs/inbound-routing.md):
+# Without authentication (people open these links from a message):
 #
-#   GET    /api/v1/confirm-destination/<token>   page with a confirm button
-#   POST   /api/v1/confirm-destination/<token>   confirm the destination
+#   GET/POST /api/v1/confirm-destination/<token>   confirm a forwarding destination
+#   GET/POST /api/v1/alias/<token>                 disable a masked address
 #
 # GET changes nothing: link scanners of mail providers open every link of a
-# message, and must not confirm an address on the owner's behalf.
+# message. The POST of the page button, or the RFC 8058 one-click POST of a
+# mail client, makes the change.
+#
+# Internal endpoints for kumod, on the loopback only (Traefik does not route
+# /internal), with the internal token (secrets/internal_token):
+#
+#   POST /internal/inbound          store a message of a store/webhook/parsedmarc rule
+#   POST /internal/hit              count a message of a rule; reverse alias token
+#   GET  /internal/reverse/<token>  reverse alias of a masked address
+#
+# A worker thread sends the webhook events and the reports for ns8-parsedmarc
+# with retries, and deletes the stored messages after their retention.
 
 import base64
 import hashlib
+import hmac
 import html
 import json
 import os
@@ -36,18 +53,23 @@ import re
 import sys
 import threading
 import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import kumomta_ns8 as kumo
+import kumomta_inbound as inbound
 
 MAX_BODY = 64 * 1024
 RATE = 120            # requests per minute and integration
-CONFIRM_RATE = 30     # confirmation page requests per minute and client address
+CONFIRM_RATE = 30     # link page requests per minute and client address
 FAIL_LIMIT = 20       # failed authentications per minute and user name
+WORKER_INTERVAL = 10  # seconds between two passes of the delivery worker
+PURGE_INTERVAL = 3600
 
 _buckets = {}
 _failures = {}
 _lock = threading.Lock()
+_wake = threading.Event()
 
 
 def _allow(table, key, limit, cost=1):
@@ -69,29 +91,104 @@ def _over(table, key, limit):
         return len([t for t in table.get(key, []) if now - t < 60]) >= limit
 
 
+def apply_policy_later():
+    """apply_policy() outside the request: the internal endpoints answer
+    kumod, which must not wait for its own configuration reload"""
+    def run():
+        try:
+            kumo.apply_policy()
+        except Exception as ex:
+            print(f"apply_policy failed: {ex!r}", file=sys.stderr)
+    threading.Thread(target=run, daemon=True).start()
+
+
+def max_attachment_bytes(settings):
+    return int(settings.get("inbound_max_attachment_mb") or 10) * 1024 * 1024
+
+
+class ApiError(Exception):
+    def __init__(self, code, error, detail=""):
+        super().__init__(error)
+        self.code = code
+        self.error = error
+        self.detail = detail
+
+
+INBOUND_ERROR_STATUS = {
+    "rule_not_found": 404, "destination_not_found": 404, "webhook_not_found": 404,
+    "rule_exists": 409, "destination_exists": 409, "destination_in_use": 409, "webhook_in_use": 409,
+}
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "ns8-kumomta-api"
     sys_version = ""
 
     def log_message(self, fmt, *args):
-        # The token of a confirmation link is a secret: never in the log
-        line = re.sub(r"(/confirm-destination/)[^ ?\"]+", r"\1<token>", fmt % args)
+        # Link tokens are secrets: never in the log
+        line = re.sub(r"(/(confirm-destination|alias|reverse)/)[^ ?\"]+", r"\1<token>", fmt % args)
         print("%s %s" % (self.headers.get("X-Forwarded-For", self.client_address[0]), line),
               file=sys.stderr)
 
-    def reply(self, code, body):
-        data = json.dumps(body).encode()
+    # -- replies ------------------------------------------------------------
+
+    def send_bytes(self, code, data, content_type, extra=None):
         self.send_response(code)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
-        if code == 401:
-            self.send_header("WWW-Authenticate", 'Basic realm="kumomta"')
+        self.send_header("X-Content-Type-Options", "nosniff")
+        for name, value in (extra or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(data)
 
+    def reply(self, code, body):
+        extra = {"WWW-Authenticate": 'Basic realm="kumomta"'} if code == 401 else None
+        self.send_bytes(code, json.dumps(body).encode(), "application/json", extra)
+
     def error(self, code, error, detail=""):
         self.reply(code, {"error": error, "detail": detail})
+
+    def page(self, code, title, text, button=""):
+        """A minimal HTML page for the people who open a link of a message"""
+        form = (f'<form method="post"><button type="submit">{html.escape(button)}</button></form>'
+                if button else "")
+        data = (f"<!doctype html><html><head><meta charset=\"utf-8\"><title>{html.escape(title)}</title>"
+                "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+                "<style>body{font-family:sans-serif;max-width:36rem;margin:3rem auto;padding:0 1rem;"
+                "line-height:1.5}button{font-size:1rem;padding:.6rem 1.2rem}</style></head><body>"
+                f"<h1>{html.escape(title)}</h1><p>{html.escape(text)}</p>{form}</body></html>").encode()
+        self.send_bytes(code, data, "text/html; charset=utf-8", {
+            "Referrer-Policy": "no-referrer",
+            "X-Frame-Options": "DENY",
+            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'",
+        })
+
+    # -- request helpers ----------------------------------------------------
+
+    def client(self):
+        return (self.headers.get("X-Forwarded-For") or self.client_address[0]).split(",")[0].strip()
+
+    def raw_body(self, limit):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > limit:
+            raise ApiError(413, "too_large", f"at most {limit} bytes")
+        return self.rfile.read(length) if length else b""
+
+    def body(self):
+        raw = self.raw_body(MAX_BODY) or b"{}"
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            raise ValueError("a JSON object is expected")
+        return data
+
+    def query(self):
+        return dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))
+
+    def route(self):
+        path = urllib.parse.urlsplit(self.path).path.rstrip("/")
+        return path.split("/")[1:]
 
     def authenticate(self):
         """The integration dict, or None after an error reply"""
@@ -114,152 +211,39 @@ class Handler(BaseHTTPRequestHandler):
             _allow(_failures, name, 10 ** 6)
             self.error(401, "unauthorized")
             return None
-        if "domains" not in (integ.get("scopes") or []):
-            self.error(403, "forbidden", "the credential has no 'domains' scope")
-            return None
         if not _allow(_buckets, name, RATE):
             self.error(429, "rate_limited", f"more than {RATE} requests per minute")
             return None
         return integ
 
-    def page(self, code, title, text, form=False):
-        """A minimal HTML page for the people who open a confirmation link"""
-        button = ('<form method="post"><button type="submit">Confirm forwarding</button></form>'
-                  if form else "")
-        data = (f"<!doctype html><html><head><meta charset=\"utf-8\"><title>{html.escape(title)}</title>"
-                "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
-                "<style>body{font-family:sans-serif;max-width:36rem;margin:3rem auto;padding:0 1rem;"
-                "line-height:1.5}button{font-size:1rem;padding:.6rem 1.2rem}</style></head><body>"
-                f"<h1>{html.escape(title)}</h1><p>{html.escape(text)}</p>{button}</body></html>").encode()
-        self.send_response(code)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("X-Frame-Options", "DENY")
-        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'")
-        self.end_headers()
-        self.wfile.write(data)
+    @staticmethod
+    def need(integ, scope):
+        if scope not in (integ.get("scopes") or []):
+            raise ApiError(403, "forbidden", f"the credential has no '{scope}' scope")
 
-    def confirm_destination(self, method, token):
-        client = (self.headers.get("X-Forwarded-For") or self.client_address[0]).split(",")[0].strip()
-        if not _allow(_buckets, "confirm:" + client, CONFIRM_RATE):
-            self.page(429, "Too many requests", "Wait a minute and open the link again.")
-            return
-        settings = kumo.load_settings()
-        digest = hashlib.sha256(token.encode()).hexdigest()
-        dest = next((d for d in settings["forward_destinations"] if d.get("token_sha256") == digest), None)
-        if method == "GET":
-            if not dest or int(dest.get("token_expires") or 0) < time.time():
-                self.page(404, "Link not valid",
-                          "This confirmation link is wrong, already used or older than 24 hours.")
-            else:
-                self.page(200, "Confirm mail forwarding",
-                          f"Mail will be forwarded to {dest['address']}. Confirm only if you asked for it.",
-                          form=True)
-            return
-        if method != "POST":
-            self.error(405, "method_not_allowed")
-            return
-        with kumo.settings_lock():
-            settings = kumo.load_settings()
-            try:
-                dest = kumo.confirm_destination(settings, token=token)
-            except kumo.InboundError:
-                self.page(404, "Link not valid",
-                          "This confirmation link is wrong, already used or older than 24 hours.")
-                return
-            kumo.save_settings(settings)
-            kumo.apply_policy()
-        self.page(200, "Forwarding confirmed", f"Mail will now be forwarded to {dest['address']}.")
-
-    def body(self):
-        length = int(self.headers.get("Content-Length") or 0)
-        if length > MAX_BODY:
-            raise ValueError("body too large")
-        raw = self.rfile.read(length) if length else b"{}"
-        data = json.loads(raw or b"{}")
-        if not isinstance(data, dict):
-            raise ValueError("a JSON object is expected")
-        return data
-
-    def route(self):
-        path = self.path.split("?", 1)[0].rstrip("/")
-        parts = path.split("/")[1:]   # api, v1, ...
-        if parts[:2] != ["api", "v1"]:
-            return None
-        return parts[2:]
+    # -- dispatch -----------------------------------------------------------
 
     def handle_any(self, method):
         parts = self.route()
-        if parts is None:
-            self.error(404, "not_found")
-            return
-        if len(parts) == 2 and parts[0] == "confirm-destination":
-            try:
-                self.confirm_destination(method, parts[1])
-            except Exception as ex:
-                print(f"Confirmation failed: {ex!r}", file=sys.stderr)
-                self.error(500, "internal_error")
-            return
-        integ = self.authenticate()
-        if integ is None:
-            return
-        name = integ["name"]
         try:
-            if parts == ["whoami"] and method == "GET":
-                self.reply(200, {"name": name, "tenant": integ.get("tenant") or "",
-                                 "tenant_prefix": integ.get("tenant_prefix") or "",
-                                 "scopes": integ.get("scopes") or [],
-                                 "max_message_rate": integ.get("max_message_rate") or "",
-                                 "max_domains": int(integ.get("max_domains") or 0)})
-            elif parts == ["domains"] and method == "GET":
-                settings = kumo.load_settings()
-                self.reply(200, {"domains": [kumo.domain_view(settings, d) for d in settings["domains"]
-                                             if (d.get("owner") or "") == name],
-                                 "require_verified_domains": bool(settings["require_verified_domains"])})
-            elif parts == ["domains"] and method == "POST":
-                data = self.body()
-                tenant = str(data.get("tenant") or integ.get("tenant") or "")
-                if integ.get("tenant") and tenant != integ["tenant"]:
-                    self.error(422, "invalid_tenant", "the credential is bound to its own tenant")
-                    return
-                if tenant and not kumo.integration_tenant_allowed(integ, tenant):
-                    self.error(422, "invalid_tenant",
-                               f"tenant labels of this credential start with '{integ.get('tenant_prefix') or ''}'")
-                    return
-                with kumo.settings_lock():
-                    settings = kumo.load_settings()
-                    limit = int(integ.get("max_domains") or 0)
-                    if limit and sum(1 for d in settings["domains"] if (d.get("owner") or "") == name) >= limit:
-                        self.error(403, "domain_quota", f"the credential may add at most {limit} domains")
-                        return
-                    entry = kumo.add_domain(settings, str(data.get("domain") or ""), str(data.get("selector") or ""),
-                                            name, tenant, data.get("dkim_private_key") or None)
-                    kumo.save_settings(settings)
-                    kumo.apply_policy()
-                self.reply(201, kumo.domain_view(settings, entry))
-            elif len(parts) in (2, 3) and parts[0] == "domains":
-                settings = kumo.load_settings()
-                dom = kumo.find_domain(settings, parts[1])
-                if not dom or (dom.get("owner") or "") != name:
-                    self.error(404, "domain_not_found", parts[1])
-                elif len(parts) == 2 and method == "GET":
-                    self.reply(200, kumo.domain_view(settings, dom))
-                elif len(parts) == 2 and method == "DELETE":
-                    with kumo.settings_lock():
-                        settings = kumo.load_settings()
-                        kumo.remove_domain(settings, parts[1], owner=name)
-                        kumo.save_settings(settings)
-                        kumo.apply_policy()
-                    self.reply(200, {"domain": dom["domain"], "removed": True})
-                elif len(parts) == 3 and parts[2] == "validate" and method == "POST":
-                    views = kumo.validate_domains([dom["domain"]], owner=name)
-                    self.reply(200, views[0] if views else {})
-                else:
-                    self.error(405, "method_not_allowed")
-            else:
-                self.error(404, "not_found")
+            if parts[:1] == ["internal"]:
+                self.internal(method, parts[1:])
+                return
+            if parts[:2] != ["api", "v1"]:
+                raise ApiError(404, "not_found")
+            parts = parts[2:]
+            if len(parts) == 2 and parts[0] == "confirm-destination":
+                self.confirm_destination(method, parts[1])
+                return
+            if len(parts) == 2 and parts[0] == "alias":
+                self.alias_disable(method, parts[1])
+                return
+            integ = self.authenticate()
+            if integ is None:
+                return
+            self.integration(method, parts, integ)
+        except ApiError as ex:
+            self.error(ex.code, ex.error, ex.detail)
         except kumo.DomainError as ex:
             if ex.code in ("domain_exists", "local_key_conflict", "shared_key_exists"):
                 code = 409
@@ -268,6 +252,8 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 code = 422
             self.error(code, ex.code, ex.value)
+        except kumo.InboundError as ex:
+            self.error(INBOUND_ERROR_STATUS.get(ex.code, 422), ex.code, ex.value)
         except (ValueError, UnicodeDecodeError) as ex:
             self.error(400, "bad_request", str(ex))
         except Exception as ex:
@@ -280,17 +266,454 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         self.handle_any("POST")
 
+    def do_PATCH(self):
+        self.handle_any("PATCH")
+
     def do_DELETE(self):
         self.handle_any("DELETE")
+
+    # -- links of the messages ---------------------------------------------
+
+    def confirm_destination(self, method, token):
+        if not _allow(_buckets, "link:" + self.client(), CONFIRM_RATE):
+            self.page(429, "Too many requests", "Wait a minute and open the link again.")
+            return
+        settings = kumo.load_settings()
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        dest = next((d for d in settings["forward_destinations"] if d.get("token_sha256") == digest), None)
+        if method == "GET":
+            if not dest or int(dest.get("token_expires") or 0) < time.time():
+                self.page(404, "Link not valid",
+                          "This confirmation link is wrong, already used or older than 24 hours.")
+            else:
+                self.page(200, "Confirm mail forwarding",
+                          f"Mail will be forwarded to {dest['address']}. Confirm only if you asked for it.",
+                          button="Confirm forwarding")
+            return
+        if method != "POST":
+            raise ApiError(405, "method_not_allowed")
+        with kumo.settings_lock():
+            settings = kumo.load_settings()
+            try:
+                dest = kumo.confirm_destination(settings, token=token)
+            except kumo.InboundError:
+                self.page(404, "Link not valid",
+                          "This confirmation link is wrong, already used or older than 24 hours.")
+                return
+            kumo.save_settings(settings)
+            kumo.apply_policy()
+        self.page(200, "Forwarding confirmed", f"Mail will now be forwarded to {dest['address']}.")
+
+    def alias_disable(self, method, token):
+        """Disable link of a masked address: List-Unsubscribe of the
+        forwarded messages. POST (page button or RFC 8058 one-click)"""
+        if not _allow(_buckets, "link:" + self.client(), CONFIRM_RATE):
+            self.page(429, "Too many requests", "Wait a minute and open the link again.")
+            return
+        rule_id = kumo.check_alias_disable_token(token)
+        settings = kumo.load_settings()
+        rule = kumo.find_rule(settings, rule_id) if rule_id else None
+        if not rule:
+            self.page(404, "Link not valid", "This address does not exist any more.")
+            return
+        address = kumo.rule_address(rule)
+        if method == "GET":
+            if not rule.get("enabled", True):
+                self.page(200, "Address disabled", f"{address} is disabled: it refuses new mail.")
+            else:
+                self.page(200, "Disable this address",
+                          f"After this, {address} refuses new mail. You can enable it again later.",
+                          button="Disable the address")
+            return
+        if method != "POST":
+            raise ApiError(405, "method_not_allowed")
+        self.raw_body(MAX_BODY)
+        with kumo.settings_lock():
+            settings = kumo.load_settings()
+            kumo.disable_rule(settings, rule_id)
+            kumo.save_settings(settings)
+            kumo.apply_policy()
+        self.page(200, "Address disabled", f"{address} now refuses new mail.")
+
+    # -- internal endpoints for kumod ----------------------------------------
+
+    def internal(self, method, parts):
+        if self.client_address[0] not in ("127.0.0.1", "::1") or self.headers.get("X-Forwarded-For"):
+            raise ApiError(404, "not_found")
+        token = kumo.read_secret(kumo.INTERNAL_TOKEN)
+        if not token or not hmac.compare_digest(self.headers.get("X-NS8-Internal-Token", ""), token):
+            raise ApiError(401, "unauthorized")
+        settings = kumo.load_settings()
+        if parts == ["inbound"] and method == "POST":
+            raw = self.raw_body(inbound.MAX_MESSAGE_BYTES)
+            rule = kumo.find_rule(settings, self.headers.get("X-NS8-Rule", ""))
+            if not rule or rule["action"] not in kumo.STORING_ACTIONS:
+                raise ApiError(422, "rule_not_found", self.headers.get("X-NS8-Rule", ""))
+            view = inbound.store_message(
+                raw, rule_id=rule["id"], action=rule["action"], owner=rule.get("owner") or "",
+                tenant=rule.get("tenant") or "", mail_from=self.headers.get("X-NS8-Mail-From", ""),
+                rcpt_to=self.headers.get("X-NS8-Rcpt-To", ""), spam=self.headers.get("X-NS8-Spam", ""))
+            if rule["action"] == "webhook":
+                inbound.create_delivery("webhook", view["id"], owner=rule.get("owner") or "",
+                                        webhook_id=rule["webhook_id"])
+                _wake.set()
+            elif rule["action"] == "parsedmarc":
+                inbound.create_delivery("parsedmarc", view["id"], event="report")
+                _wake.set()
+            self.reply(200, {"id": view["id"]})
+        elif parts == ["hit"] and method == "POST":
+            data = self.body()
+            rule = kumo.find_rule(settings, str(data.get("rule_id") or ""))
+            if not rule:
+                raise ApiError(404, "rule_not_found")
+            count = inbound.hit(rule["id"])
+            limit = int(rule.get("max_messages") or 0)
+            result = {"count": count}
+            if limit and count > limit:
+                result["blocked"] = True
+            elif limit and count >= limit:
+                # This message is the last one: the address refuses the next
+                with kumo.settings_lock():
+                    current = kumo.load_settings()
+                    kumo.disable_rule(current, rule["id"], limit_reached=True)
+                    kumo.save_settings(current)
+                apply_policy_later()
+            if rule.get("reply_through") and data.get("contact") and data.get("alias"):
+                result["token"] = inbound.reverse_alias(rule["id"], str(data["alias"]), str(data["contact"]))
+                result["disable_url"] = kumo.alias_disable_url(settings, rule["id"])
+            self.reply(200, result)
+        elif len(parts) == 2 and parts[0] == "reverse" and method == "GET":
+            entry = inbound.lookup_reverse(parts[1], touch=True)
+            if not entry:
+                raise ApiError(404, "not_found")
+            self.reply(200, kumo.reverse_entry(settings, entry))
+        else:
+            raise ApiError(404, "not_found")
+
+    # -- integration endpoints ----------------------------------------------
+
+    def integration(self, method, parts, integ):
+        name = integ["name"]
+        if parts == ["whoami"] and method == "GET":
+            self.reply(200, {"name": name, "tenant": integ.get("tenant") or "",
+                             "tenant_prefix": integ.get("tenant_prefix") or "",
+                             "scopes": integ.get("scopes") or [],
+                             "max_message_rate": integ.get("max_message_rate") or "",
+                             "max_domains": int(integ.get("max_domains") or 0),
+                             "max_addresses": int(integ.get("max_addresses") or 0),
+                             "max_destinations": int(integ.get("max_destinations") or 0)})
+            return
+        if parts[:1] == ["domains"]:
+            self.need(integ, "domains")
+            self.domains(method, parts, integ)
+        elif parts[:1] in (["addresses"], ["destinations"]):
+            self.need(integ, "aliases")
+            if parts[0] == "addresses":
+                self.addresses(method, parts, integ)
+            else:
+                self.destinations(method, parts, integ)
+        elif parts[:1] == ["messages"]:
+            self.need(integ, "messages")
+            self.messages(method, parts, integ)
+        elif parts[:1] == ["webhooks"]:
+            self.need(integ, "inbound")
+            self.webhooks(method, parts, integ)
+        else:
+            raise ApiError(404, "not_found")
+
+    def tenant_of(self, integ, data):
+        tenant = str(data.get("tenant") or integ.get("tenant") or "")
+        if integ.get("tenant") and tenant != integ["tenant"]:
+            raise ApiError(422, "invalid_tenant", "the credential is bound to its own tenant")
+        if tenant and not kumo.integration_tenant_allowed(integ, tenant):
+            raise ApiError(422, "invalid_tenant",
+                           f"tenant labels of this credential start with '{integ.get('tenant_prefix') or ''}'")
+        return tenant
+
+    def domains(self, method, parts, integ):
+        name = integ["name"]
+        if parts == ["domains"] and method == "GET":
+            settings = kumo.load_settings()
+            self.reply(200, {"domains": [kumo.domain_view(settings, d) for d in settings["domains"]
+                                         if (d.get("owner") or "") == name],
+                             "require_verified_domains": bool(settings["require_verified_domains"])})
+        elif parts == ["domains"] and method == "POST":
+            data = self.body()
+            tenant = self.tenant_of(integ, data)
+            with kumo.settings_lock():
+                settings = kumo.load_settings()
+                limit = int(integ.get("max_domains") or 0)
+                if limit and sum(1 for d in settings["domains"] if (d.get("owner") or "") == name) >= limit:
+                    raise ApiError(403, "domain_quota", f"the credential may add at most {limit} domains")
+                entry = kumo.add_domain(settings, str(data.get("domain") or ""), str(data.get("selector") or ""),
+                                        name, tenant, data.get("dkim_private_key") or None)
+                kumo.save_settings(settings)
+                kumo.apply_policy()
+            self.reply(201, kumo.domain_view(settings, entry))
+        elif len(parts) in (2, 3):
+            settings = kumo.load_settings()
+            dom = kumo.find_domain(settings, parts[1])
+            if not dom or (dom.get("owner") or "") != name:
+                raise ApiError(404, "domain_not_found", parts[1])
+            if len(parts) == 2 and method == "GET":
+                self.reply(200, kumo.domain_view(settings, dom))
+            elif len(parts) == 2 and method == "DELETE":
+                with kumo.settings_lock():
+                    settings = kumo.load_settings()
+                    kumo.remove_domain(settings, parts[1], owner=name)
+                    kumo.save_settings(settings)
+                    kumo.apply_policy()
+                self.reply(200, {"domain": dom["domain"], "removed": True})
+            elif len(parts) == 3 and parts[2] == "validate" and method == "POST":
+                views = kumo.validate_domains([dom["domain"]], owner=name)
+                self.reply(200, views[0] if views else {})
+            else:
+                raise ApiError(405, "method_not_allowed")
+        else:
+            raise ApiError(404, "not_found")
+
+    def addresses(self, method, parts, integ):
+        name = integ["name"]
+        if parts == ["addresses"] and method == "GET":
+            settings = kumo.load_settings()
+            counters = inbound.counters()
+            self.reply(200, {"addresses": [kumo.rule_view(settings, r, counters) for r in settings["inbound_rules"]
+                                           if (r.get("owner") or "") == name]})
+        elif parts == ["addresses"] and method == "POST":
+            data = self.body()
+            data = {k: v for k, v in data.items() if k in kumo.RULE_FIELDS + ("generate",)}
+            data["owner"] = name
+            data["tenant"] = self.tenant_of(integ, data)
+            with kumo.settings_lock():
+                settings = kumo.load_settings()
+                limit = int(integ.get("max_addresses") or 0)
+                if limit and sum(1 for r in settings["inbound_rules"] if (r.get("owner") or "") == name) >= limit:
+                    raise ApiError(403, "address_quota", f"the credential may add at most {limit} addresses")
+                self.check_domain_allowed(settings, integ, data.get("domain"))
+                rule = kumo.add_rule(settings, data)
+                kumo.save_settings(settings)
+                kumo.apply_policy()
+            self.reply(201, kumo.rule_view(settings, rule))
+        elif len(parts) == 2:
+            if method == "GET":
+                settings = kumo.load_settings()
+                rule = kumo.find_rule(settings, parts[1])
+                if not rule or (rule.get("owner") or "") != name:
+                    raise ApiError(404, "rule_not_found", parts[1])
+                self.reply(200, kumo.rule_view(settings, rule, inbound.counters()))
+            elif method == "PATCH":
+                data = self.body()
+                data = {k: v for k, v in data.items() if k in kumo.RULE_FIELDS and k != "owner"}
+                if "tenant" in data:
+                    data["tenant"] = self.tenant_of(integ, data)
+                with kumo.settings_lock():
+                    settings = kumo.load_settings()
+                    if "domain" in data:
+                        self.check_domain_allowed(settings, integ, data["domain"])
+                    rule = kumo.update_rule(settings, parts[1], data, owner=name)
+                    kumo.save_settings(settings)
+                    kumo.apply_policy()
+                self.reply(200, kumo.rule_view(settings, rule, inbound.counters()))
+            elif method == "DELETE":
+                with kumo.settings_lock():
+                    settings = kumo.load_settings()
+                    rule = kumo.remove_rule(settings, parts[1], owner=name)
+                    kumo.save_settings(settings)
+                    kumo.apply_policy()
+                inbound.forget_rule(rule["id"])
+                self.reply(200, {"id": rule["id"], "removed": True})
+            else:
+                raise ApiError(405, "method_not_allowed")
+        else:
+            raise ApiError(404, "not_found")
+
+    @staticmethod
+    def check_domain_allowed(settings, integ, domain):
+        """An integration adds addresses only to the domains it owns as
+        sending domains, or to domains where it already has addresses"""
+        domain = str(domain or "").lower().rstrip(".")
+        owned = {d["domain"] for d in settings["domains"] if (d.get("owner") or "") == integ["name"]}
+        others = {r["domain"] for r in settings["inbound_rules"] if (r.get("owner") or "") != integ["name"]}
+        if domain in others or (domain not in owned and domain in kumo.inbound_rule_domains(settings)):
+            raise ApiError(403, "domain_not_allowed", domain)
+        if domain not in owned:
+            raise ApiError(403, "domain_not_allowed",
+                           "add the domain first with POST /api/v1/domains (domains scope)")
+
+    def destinations(self, method, parts, integ):
+        name = integ["name"]
+        if parts == ["destinations"] and method == "GET":
+            settings = kumo.load_settings()
+            self.reply(200, {"destinations": [kumo.destination_view(settings, d)
+                                              for d in settings["forward_destinations"]
+                                              if (d.get("owner") or "") == name]})
+        elif parts == ["destinations"] and method == "POST":
+            data = self.body()
+            with kumo.settings_lock():
+                settings = kumo.load_settings()
+                limit = int(integ.get("max_destinations") or 0)
+                if limit and sum(1 for d in settings["forward_destinations"]
+                                 if (d.get("owner") or "") == name) >= limit:
+                    raise ApiError(403, "destination_quota", f"the credential may add at most {limit} destinations")
+                dest, token = kumo.add_destination(settings, data.get("address"), name)
+                kumo.save_settings(settings)
+            sent = kumo.send_confirmation(settings, dest, token)
+            self.reply(201, dict(kumo.destination_view(settings, dest), confirmation_sent=sent))
+        elif len(parts) in (2, 3):
+            settings = kumo.load_settings()
+            dest = kumo.find_destination(settings, parts[1])
+            if not dest or (dest.get("owner") or "") != name:
+                raise ApiError(404, "destination_not_found", parts[1])
+            if len(parts) == 2 and method == "GET":
+                self.reply(200, kumo.destination_view(settings, dest))
+            elif len(parts) == 2 and method == "DELETE":
+                with kumo.settings_lock():
+                    settings = kumo.load_settings()
+                    kumo.remove_destination(settings, parts[1], owner=name)
+                    kumo.save_settings(settings)
+                self.reply(200, {"id": parts[1], "removed": True})
+            elif len(parts) == 3 and parts[2] == "resend" and method == "POST":
+                if dest["status"] == "verified":
+                    raise ApiError(409, "destination_verified", parts[1])
+                with kumo.settings_lock():
+                    settings = kumo.load_settings()
+                    dest = kumo.find_destination(settings, parts[1])
+                    token = kumo.issue_destination_token(dest)
+                    kumo.save_settings(settings)
+                sent = kumo.send_confirmation(settings, dest, token)
+                self.reply(200, dict(kumo.destination_view(settings, dest), confirmation_sent=sent))
+            else:
+                raise ApiError(405, "method_not_allowed")
+        else:
+            raise ApiError(404, "not_found")
+
+    def messages(self, method, parts, integ):
+        name = integ["name"]
+        settings = kumo.load_settings()
+        max_bytes = max_attachment_bytes(settings)
+        if parts == ["messages"] and method == "GET":
+            q = self.query()
+            views, total = inbound.list_messages(rule_id=q.get("rule_id") or None, owner=name,
+                                                 limit=q.get("limit") or 50, before=q.get("before") or None)
+            self.reply(200, {"messages": views, "total": total})
+            return
+        if len(parts) < 2:
+            raise ApiError(404, "not_found")
+        message_id = parts[1]
+        if not inbound.ID_RE.match(message_id) or not inbound.get_message(message_id, owner=name):
+            raise ApiError(404, "message_not_found", message_id)
+        if len(parts) == 2 and method == "GET":
+            self.reply(200, inbound.message_detail(message_id, max_bytes, owner=name))
+        elif len(parts) == 2 and method == "DELETE":
+            inbound.delete_message(message_id, owner=name)
+            self.reply(200, {"id": message_id, "removed": True})
+        elif len(parts) == 3 and parts[2] == "raw" and method == "GET":
+            self.send_bytes(200, inbound.raw_message(message_id), "message/rfc822")
+        elif len(parts) == 4 and parts[2] == "attachments" and method == "GET" and parts[3].isdigit():
+            found = inbound.attachment(message_id, int(parts[3]), max_bytes, owner=name)
+            if not found:
+                raise ApiError(404, "attachment_not_found", parts[3])
+            filename, content_type, data = found
+            # Always a download: the content is untrusted
+            safe = re.sub(r"[^A-Za-z0-9._-]", "_", filename)[:128] or "attachment"
+            self.send_bytes(200, data, "application/octet-stream",
+                            {"Content-Disposition": f'attachment; filename="{safe}"',
+                             "X-Original-Content-Type": content_type})
+        else:
+            raise ApiError(405, "method_not_allowed")
+
+    def webhooks(self, method, parts, integ):
+        name = integ["name"]
+        if parts == ["webhooks"] and method == "GET":
+            settings = kumo.load_settings()
+            last = inbound.last_webhook_status()
+            self.reply(200, {"webhooks": [kumo.webhook_view(settings, w, last) for w in settings["inbound_webhooks"]
+                                          if (w.get("owner") or "") == name]})
+        elif parts == ["webhooks"] and method == "POST":
+            data = self.body()
+            with kumo.settings_lock():
+                settings = kumo.load_settings()
+                hook, secret = kumo.add_webhook(settings, data.get("url"), name, data.get("description") or "")
+                kumo.save_settings(settings)
+            self.reply(201, dict(kumo.webhook_view(settings, hook), secret=secret))
+        elif len(parts) == 4 and parts[1] == "deliveries" and parts[3] == "replay" and method == "POST":
+            view = inbound.replay(parts[2], owner=name)
+            if not view:
+                raise ApiError(404, "delivery_not_found", parts[2])
+            _wake.set()
+            self.reply(200, view)
+        elif len(parts) in (2, 3):
+            settings = kumo.load_settings()
+            hook = kumo.find_webhook(settings, parts[1])
+            if not hook or (hook.get("owner") or "") != name:
+                raise ApiError(404, "webhook_not_found", parts[1])
+            if len(parts) == 3 and parts[2] == "deliveries" and method == "GET":
+                q = self.query()
+                self.reply(200, {"deliveries": inbound.list_deliveries(webhook_id=hook["id"], owner=name,
+                                                                       limit=q.get("limit") or 100)})
+            elif len(parts) == 2 and method == "PATCH":
+                data = self.body()
+                with kumo.settings_lock():
+                    settings = kumo.load_settings()
+                    hook, secret = kumo.update_webhook(settings, parts[1], data, owner=name)
+                    kumo.save_settings(settings)
+                view = kumo.webhook_view(settings, hook)
+                if secret:
+                    view["secret"] = secret
+                self.reply(200, view)
+            elif len(parts) == 2 and method == "DELETE":
+                with kumo.settings_lock():
+                    settings = kumo.load_settings()
+                    kumo.remove_webhook(settings, parts[1], owner=name)
+                    kumo.save_settings(settings)
+                self.reply(200, {"id": parts[1], "removed": True})
+            else:
+                raise ApiError(405, "method_not_allowed")
+        else:
+            raise ApiError(404, "not_found")
+
+
+def send_report(module, raw):
+    """A report message for the import-reports action of ns8-parsedmarc"""
+    import agent.tasks
+    try:
+        result = agent.tasks.run(agent_id=f"module/{module}", action="import-reports",
+                                 data=inbound.report_payload(raw), extra={"isNotificationHidden": True})
+    except Exception as ex:
+        return False, str(ex)
+    if result.get("exit_code") == 0:
+        return True, ""
+    return False, str(result.get("error") or result.get("output") or "import-reports failed")[:500]
+
+
+def worker(stop=None, interval=WORKER_INTERVAL, report_sender=send_report):
+    """Delivery worker: webhook events, reports for ns8-parsedmarc, and the
+    hourly purge of the stored messages"""
+    last_purge = 0
+    while not (stop and stop.is_set()):
+        try:
+            settings = kumo.load_settings()
+            inbound.process_deliveries(settings, kumo.read_secret, report_sender)
+            if time.time() - last_purge > PURGE_INTERVAL:
+                removed = inbound.purge(settings.get("inbound_retention_days") or 30)
+                if removed:
+                    print(f"Purged {removed} stored inbound messages", file=sys.stderr)
+                last_purge = time.time()
+        except Exception as ex:
+            print(f"Delivery worker: {ex!r}", file=sys.stderr)
+        _wake.wait(interval)
+        _wake.clear()
 
 
 def main():
     port = kumo.daemon_port()
     if not port:
-        print("No second TCP port (TCP_PORTS): the domain API is not available", file=sys.stderr)
+        print("No second TCP port (TCP_PORTS): the API is not available", file=sys.stderr)
         # Nothing to serve: stay idle instead of a restart loop
         while True:
             time.sleep(3600)
+    kumo.ensure_internal_token()
+    threading.Thread(target=worker, daemon=True).start()
     server = ThreadingHTTPServer(("127.0.0.1", int(port)), Handler)
     server.daemon_threads = True
     print(f"Listening on 127.0.0.1:{port}", file=sys.stderr)

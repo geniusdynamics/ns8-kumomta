@@ -19,6 +19,8 @@
 # /api/v1/confirm-destination, the confirmation link of the forwarding
 # destinations (docs/inbound-routing.md), has its own route without the
 # api_allowlist: the owners of the destinations open it from anywhere.
+# /api/v1/alias, the disable link of the masked addresses
+# (docs/masked-addresses.md), likewise.
 # Traefik prefers the longer path, so only that path skips the allowlist.
 
 import os
@@ -63,8 +65,9 @@ api_routes = {
     os.environ['MODULE_ID'] + '-api-inject': ('/api/inject', os.environ['TCP_PORT']),
     os.environ['MODULE_ID'] + '-api': ('/api/v1', kumo.daemon_port()),
     os.environ['MODULE_ID'] + '-api-confirm': ('/api/v1/confirm-destination', kumo.daemon_port()),
+    os.environ['MODULE_ID'] + '-api-alias': ('/api/v1/alias', kumo.daemon_port()),
 }
-public_paths = ['/api/v1/confirm-destination']
+public_paths = ['/api/v1/confirm-destination', '/api/v1/alias']
 # .api-routes: the routes exist, delete them when the host name goes away
 had_routes = os.path.exists(".api-routes")
 for instance, (path, port) in api_routes.items():

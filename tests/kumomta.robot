@@ -39,7 +39,7 @@ Run action
     ${output}  ${rc} =    Execute Command    api-cli run module/${module_id}/${action} --data '${data}'
     ...    return_rc=True
     Should Be Equal As Integers    ${rc}  0    ${action} failed: ${output}
-    ${result} =    Evaluate    json.loads('''${output}''')    modules=json
+    ${result} =    Evaluate    json.loads($output)    modules=json
     RETURN    ${result}
 
 Get configuration
@@ -62,7 +62,7 @@ Smarthost providers
     ${output}  ${rc} =    Execute Command    api-cli run cluster/get-smarthost --data '{}'
     ...    return_rc=True
     Should Be Equal As Integers    ${rc}  0
-    ${smarthost} =    Evaluate    json.loads('''${output}''')    modules=json
+    ${smarthost} =    Evaluate    json.loads($output)    modules=json
     ${ids} =    Evaluate    [m['mail_id'] for m in $smarthost['mail_server']]
     RETURN    ${ids}
 
@@ -229,7 +229,7 @@ Check if the configuration reads back without secrets
     Should Be Equal As Integers    ${rc}  0
     Should Not Contain    ${output}    ${SMTP_PASS}
     Should Not Contain    ${output}    PRIVATE KEY
-    ${config} =    Evaluate    json.loads('''${output}''')    modules=json
+    ${config} =    Evaluate    json.loads($output)    modules=json
     Should Be Equal    ${config}[hostname]    ${TEST_HOST}
     Should Be Equal As Integers    ${config}[inbound_port]    25
     Should Be Equal    ${config}[smtp_users][0][username]    ${SMTP_USER}
@@ -295,7 +295,7 @@ Check if kumomta is offered as cluster smarthost
     ${output}  ${rc} =    Execute Command    api-cli run cluster/get-smarthost --data '{}'
     ...    return_rc=True
     Should Be Equal As Integers    ${rc}  0
-    ${smarthost} =    Evaluate    json.loads('''${output}''')    modules=json
+    ${smarthost} =    Evaluate    json.loads($output)    modules=json
     ${ids} =    Evaluate    [m['mail_id'] for m in $smarthost['mail_server']]
     Should Contain    ${ids}    ${module_id}
     Should Not Contain    ${output}    ${SMTP_PASS}
@@ -369,7 +369,7 @@ Check if an integration credential can be configured
     ${output}  ${rc} =    Execute Command    api-cli run module/${module_id}/get-configuration --data '{}'
     ...    return_rc=True
     Should Not Contain    ${output}    ${INT_PASS}
-    ${config} =    Evaluate    json.loads('''${output}''')    modules=json
+    ${config} =    Evaluate    json.loads($output)    modules=json
     Should Be Equal    ${config}[integrations][0][name]    ${INT_USER}
     Should Be True    ${config}[integrations][0][password_set]
     Should Be Equal    ${config}[api_endpoints][inject]    https://${API_HOST}/api/inject/v1
@@ -568,7 +568,7 @@ Check if OpenBao can be enabled
     ${output}  ${rc} =    Execute Command    api-cli run module/${module_id}/get-configuration --data '{}'
     ...    return_rc=True
     Should Not Contain    ${output}    ${VAULT_TOKEN}
-    ${config} =    Evaluate    json.loads('''${output}''')    modules=json
+    ${config} =    Evaluate    json.loads($output)    modules=json
     Should Be True    ${config}[vault_enabled]
     Should Be True    ${config}[vault_token_set]
     ${output} =    Execute Command    runagent -m ${module_id} systemctl --user is-active kumomta.service
@@ -609,7 +609,7 @@ Check if the OpenBao-only secrets are listed
     Should Not Contain    ${output}    PRIVATE KEY
     Should Not Contain    ${output}    ${SMARTHOST_PASS}
     Should Not Contain    ${output}    ${VAULT_TOKEN}
-    ${listing} =    Evaluate    json.loads('''${output}''')    modules=json
+    ${listing} =    Evaluate    json.loads($output)    modules=json
     ${names} =    Evaluate    sorted(i['name'] for i in $listing['items'])
     ${expected} =    Evaluate    sorted(['ci1._domainkey.${TEST_DOMAIN}', 'smarthost_password'])
     Should Be Equal    ${names}    ${expected}

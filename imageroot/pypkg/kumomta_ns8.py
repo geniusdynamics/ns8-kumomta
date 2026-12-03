@@ -14,6 +14,7 @@ Secrets live in 0600 files under state/secrets and state/openbao.env.
 import base64
 import copy
 import datetime
+import errno
 import fcntl
 import hmac
 import hashlib
@@ -22,6 +23,7 @@ import json
 import os
 import re
 import secrets
+import socket
 import string
 import subprocess
 import sys
@@ -564,6 +566,34 @@ def listener_ports(settings):
     if settings["submission_enabled"]:
         ports.append(int(settings["submission_port"]))
     return ports
+
+
+def tcp_port_in_use(port):
+    """True if a socket listens on the TCP port, on IPv4 or IPv6.
+
+    Like agent.tcp_port_in_use, but with SO_REUSEADDR: connections that
+    the server closed leave the port in TIME_WAIT for about a minute, and
+    a plain bind() then fails although nothing listens. kumod binds with
+    SO_REUSEADDR too, so such a port is free for it. A node without IPv6
+    is checked on IPv4 only."""
+    for family, address in ((socket.AF_INET, "0.0.0.0"), (socket.AF_INET6, "::")):
+        try:
+            sock = socket.socket(family, socket.SOCK_STREAM)
+        except OSError:
+            continue  # address family not available on this node
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if family == socket.AF_INET6:
+                sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            sock.bind((address, port))
+        except OSError as ex:
+            if ex.errno == errno.EADDRINUSE:
+                return True
+            if ex.errno != errno.EADDRNOTAVAIL:
+                raise
+        finally:
+            sock.close()
+    return False
 
 
 def offers_cluster_relay(settings):

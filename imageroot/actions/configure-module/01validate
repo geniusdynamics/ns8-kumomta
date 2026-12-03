@@ -33,10 +33,11 @@ def error(field, value, code):
 
 
 def port_in_use(port):
+    # SO_REUSEADDR: a port in TIME_WAIT after recent SMTP sessions is free
     try:
-        return agent.tcp_port_in_use(port)
+        return kumo.tcp_port_in_use(port)
     except OSError:
-        return False # e.g. no IPv6 on the node
+        return False
 
 
 hostname = (settings["hostname"] or "").lower()

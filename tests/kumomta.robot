@@ -679,8 +679,10 @@ Check if a confirmed destination activates the alias
     ${dest} =    Run action    confirm-destination    {"id":"${DEST_ID}"}
     Should Be Equal    ${dest}[status]    verified
     ${list} =    Run action    list-inbound-rules
-    ${states} =    Evaluate    [r['state'] for r in $list['rules'] if r['id'] == $RULE_ID]
-    Should Be Equal    ${states}[0]    active
+    # A dict, not a comprehension filtering on $RULE_ID: Robot variables
+    # are not visible inside a comprehension's scope
+    ${states} =    Evaluate    {r['id']: r['state'] for r in $list['rules']}
+    Should Be Equal    ${states}[${RULE_ID}]    active
     ${output} =    Wait Until Keyword Succeeds    1 min    5 sec    Alias RCPT reply    hello@${ALIAS_DOMAIN}
     Should Start With    ${output}    250
 

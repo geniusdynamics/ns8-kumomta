@@ -2539,6 +2539,11 @@ def cluster_check(prestart=False, immediate=False):
         if store_identity(current) != store_identity(settings) \
                 or current["tsa_enabled"] != settings["tsa_enabled"]:
             return read_cluster_state()  # configure-module changed it meanwhile
+        if not prestart and read_cluster_state() != previous:
+            # Another check (the ExecStartPre of a restart, an event) wrote
+            # the state during our network checks: its decision is newer.
+            # Overwriting it could put back a store kumod cannot reach.
+            return read_cluster_state()
         write_cluster_state(state)
         changed, restart = write_config(current)
     if prestart:

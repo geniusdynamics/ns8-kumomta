@@ -438,8 +438,8 @@ Check if the DNS records of the sending domains can be published through dnshelp
     Should Be Equal As Integers    ${rc}  0    ${output}
     ${result} =    Run action    list-domains
     Should Be True    ${result}[dns_publish]
-    ${dns} =    Evaluate    [d.get('dns', {}).get('detail') for d in $result['domains'] if d['domain'] == $API_DOMAIN][0]
-    Should Be Equal    ${dns}    dnshelper_missing
+    ${views} =    Evaluate    {d['domain']: d for d in $result['domains']}
+    Should Be Equal    ${views}[${API_DOMAIN}][dns][detail]    dnshelper_missing
     Run action    configure-module    {"dns_publish":false}
 
 Check if an unverified domain cannot send

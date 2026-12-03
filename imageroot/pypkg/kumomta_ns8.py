@@ -1148,11 +1148,28 @@ def domain_records(settings, dom):
         "value": f"v=spf1 {spf_mechanism(settings)} ~all",
         "purpose": f"SPF: authorize this MTA. Add {spf_mechanism(settings)} to the existing SPF record, if any",
     })
+    # Aggregate reports to dmarc_reports_address (ns8-parsedmarc reads them
+    # through a "parsedmarc" rule, docs/parsedmarc.md), else to dmarc@domain
+    rua = settings.get("dmarc_reports_address") or f"dmarc@{domain}"
     records.append({
         "check": "dmarc", "required": False, "type": "TXT", "name": f"_dmarc.{domain}",
-        "value": f"v=DMARC1; p=none; rua=mailto:dmarc@{domain}",
+        "value": f"v=DMARC1; p=none; rua=mailto:{rua}",
         "purpose": "DMARC policy (recommended): start with p=none, then quarantine or reject",
     })
+    reports_domain = rua.rpartition("@")[2].lower()
+    if reports_domain != domain and not domain.endswith("." + reports_domain):
+        records.append({
+            "check": "dmarc_report_auth", "required": False, "type": "TXT",
+            "name": f"{domain}._report._dmarc.{reports_domain}", "value": "v=DMARC1",
+            "purpose": f"On {reports_domain}: allows the reports of {domain} to go to {rua}. One wildcard "
+                       f"record *._report._dmarc.{reports_domain} covers every domain",
+        })
+    if settings.get("tls_reports_address"):
+        records.append({
+            "check": "tls_rpt", "required": False, "type": "TXT", "name": f"_smtp._tls.{domain}",
+            "value": f"v=TLSRPTv1; rua=mailto:{settings['tls_reports_address']}",
+            "purpose": "SMTP TLS reporting (recommended): receivers report TLS failures of mail to this domain",
+        })
     if settings["bounce_domain"]:
         records.append({
             "check": "return_path", "required": False, "type": "CNAME",
@@ -1950,6 +1967,12 @@ def validate_domain(settings, dom, resolver_txt=dns_txt, resolver_cname=dns_cnam
         checks.append(_check("dmarc", False, "pass", "DMARC record found"))
     else:
         checks.append(_check("dmarc", False, "missing", f"_dmarc.{domain}: no DMARC record (recommended)"))
+    if settings.get("tls_reports_address"):
+        values, err = resolver_txt(f"_smtp._tls.{domain}")
+        if [v for v in values if v.lower().startswith("v=tlsrptv1")]:
+            checks.append(_check("tls_rpt", False, "pass", "TLS-RPT record found"))
+        else:
+            checks.append(_check("tls_rpt", False, "missing", f"_smtp._tls.{domain}: no TLS-RPT record (recommended)"))
 
     if settings["bounce_domain"]:
         name = f"{RETURN_PATH_PREFIX}.{domain}"
@@ -2957,11 +2980,57 @@ def daemon_port():
     return ports[1] if len(ports) > 1 else ""
 
 
+DOMAINS_EVENT = "kumomta-domains-changed"
+DOMAINS_STAMP = ".domains-hash"
+
+
+def domains_event_data(settings):
+    """Sending and inbound domains with their tenant, for ns8-parsedmarc"""
+    domains = {}
+    for dom in settings["domains"]:
+        domains[dom["domain"]] = {"domain": dom["domain"], "tenant": dom.get("tenant") or "",
+                                  "sending": True, "inbound": False}
+    for rule in settings["inbound_rules"]:
+        entry = domains.setdefault(rule["domain"], {"domain": rule["domain"], "tenant": rule.get("tenant") or "",
+                                                    "sending": False, "inbound": False})
+        entry["inbound"] = True
+        entry["tenant"] = entry["tenant"] or rule.get("tenant") or ""
+    return {
+        "module_id": os.environ.get("MODULE_ID", ""),
+        "parsedmarc_module": settings.get("parsedmarc_module") or "",
+        "domains": sorted(domains.values(), key=lambda d: d["domain"]),
+    }
+
+
+def publish_domains_changed(settings):
+    """Raise kumomta-domains-changed when the domains (or their tenants)
+    change: ns8-parsedmarc adds them to the tenant of the same name
+    (docs/parsedmarc.md). Best effort: never fails the caller"""
+    data = domains_event_data(settings)
+    digest = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+    try:
+        with open(DOMAINS_STAMP) as fp:
+            if fp.read().strip() == digest:
+                return False
+    except FileNotFoundError:
+        pass
+    try:
+        with agent.redis_connect(privileged=True) as prdb:
+            prdb.publish(f"{os.environ['AGENT_ID']}/event/{DOMAINS_EVENT}", json.dumps(data))
+    except Exception as ex:
+        log(agent.SD_WARNING + f"Cannot publish {DOMAINS_EVENT}: {ex}")
+        return False
+    write_file(DOMAINS_STAMP, digest + "\n", 0o600)
+    return True
+
+
 def apply_policy():
     """Render the policy and apply it live (configuration epoch bump), for
     the changes outside configure-module (domain actions, API daemon).
     Settings read at startup do not change there."""
-    changed, _ = write_config(load_settings(), stamp=False)
+    settings = load_settings()
+    changed, _ = write_config(settings, stamp=False)
+    publish_domains_changed(settings)
     if changed:
         try:
             api_request("/api/admin/bump-config-epoch", method="POST")

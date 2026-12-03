@@ -273,6 +273,7 @@ def store_message(raw, rule_id="", action="", owner="", tenant="", mail_from="",
     message_id = new_id("m")
     fields = summary_fields(raw)
     path = message_path(message_id)
+    os.makedirs(MESSAGES_DIR, mode=0o700, exist_ok=True)
     fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "wb") as fp:
         fp.write(raw)

@@ -167,6 +167,11 @@ Alias RCPT reply
     Should Be Equal As Integers    ${rc}  0    ${output}
     RETURN    ${output}
 
+Inbound message is stored
+    ${result} =    Run action    query-inbound-messages    {"rule_id":"${STORE_ID}"}
+    Should Be True    ${result}[total] >= 1    no stored message yet
+    RETURN    ${result}[messages][0]
+
 State file
     [Arguments]    ${command}
     ${output}  ${rc} =    Execute Command    runagent -m ${module_id} ${command}
@@ -743,6 +748,74 @@ Check if the inbound rule and the destination can be removed
     Should Be Empty    ${list}[rules]
     ${list} =    Run action    list-destinations
     Should Be Empty    ${list}[destinations]
+    ${result} =    Configure    {"srs_domain":""}
+
+Check if a rule forwards to several destinations
+    ${result} =    Configure    {"srs_domain":"${SRS_DOMAIN}"}
+    ${d1} =    Run action    add-destination    {"address":"owner@${DEFER_DOMAIN}"}
+    ${d2} =    Run action    add-destination    {"address":"partner@${DEFER_DOMAIN}"}
+    Run action    confirm-destination    {"id":"${d1}[id]"}
+    Run action    confirm-destination    {"id":"${d2}[id]"}
+    Set Suite Variable    ${D1}    ${d1}[id]
+    Set Suite Variable    ${D2}    ${d2}[id]
+    ${rule} =    Run action    add-inbound-rule    {"domain":"${ALIAS_DOMAIN}","local_part":"team","action":"forward","destinations":["${D1}","${D2}"]}
+    Should Be Equal    ${rule}[state]    active
+    ${count} =    Get Length    ${rule}[destinations]
+    Should Be Equal As Integers    ${count}    2
+    Set Suite Variable    ${TEAM_ID}    ${rule}[id]
+    ${output} =    Wait Until Keyword Succeeds    1 min    5 sec    Alias RCPT reply    team@${ALIAS_DOMAIN}
+    Should Start With    ${output}    250
+
+Check if masked addresses need the reply domain
+    ${output} =    Action fails    add-inbound-rule    {"domain":"${ALIAS_DOMAIN}","local_part":"shop","generate":true,"action":"forward","destinations":["${D1}"],"reply_through":true}
+    Should Contain    ${output}    reply_domain_required
+
+Check if a store rule keeps the inbound messages
+    ${rule} =    Run action    add-inbound-rule    {"domain":"${ALIAS_DOMAIN}","local_part":"inbox","action":"store","max_messages":100}
+    Set Suite Variable    ${STORE_ID}    ${rule}[id]
+    Wait Until Keyword Succeeds    1 min    5 sec    Alias RCPT reply    inbox@${ALIAS_DOMAIN}
+    ${output}  ${rc} =    Execute Command    python3 ${CHECK} submit-plain 127.0.0.1 25 ci@${TEST_DOMAIN} inbox@${ALIAS_DOMAIN}
+    ...    return_rc=True
+    Should Be Equal As Integers    ${rc}  0    ${output}
+    ${message} =    Wait Until Keyword Succeeds    2 min    5 sec    Inbound message is stored
+    Should Be Equal    ${message}[rcpt_to]    inbox@${ALIAS_DOMAIN}
+    ${detail} =    Run action    fetch-inbound-message    {"id":"${message}[id]"}
+    Should Be Equal    ${detail}[subject]    ns8-kumomta CI
+    Should Contain    ${detail}[text]    Test message
+    ${list} =    Run action    list-inbound-rules
+    ${counts} =    Evaluate    {r['id']: r['message_count'] for r in $list['rules']}
+    Should Be True    ${counts}[${STORE_ID}] >= 1
+    Run action    delete-inbound-message    {"id":"${message}[id]"}
+    ${result} =    Run action    query-inbound-messages    {"rule_id":"${STORE_ID}"}
+    Should Be Equal As Integers    ${result}[total]    0
+
+Check if inbound webhook endpoints can be managed
+    ${hook} =    Run action    add-inbound-webhook    {"url":"https://hooks.ns8-ci.test/inbound","description":"CI"}
+    Should Start With    ${hook}[secret]    whsec_
+    ${list} =    Run action    list-inbound-webhooks
+    ${text} =    Evaluate    json.dumps($list)    modules=json
+    Should Not Contain    ${text}    whsec_
+    ${rule} =    Run action    add-inbound-rule    {"domain":"${ALIAS_DOMAIN}","local_part":"support","action":"webhook","webhook_id":"${hook}[id]"}
+    ${output} =    Action fails    remove-inbound-webhook    {"id":"${hook}[id]"}
+    Should Contain    ${output}    webhook_in_use
+    Run action    remove-inbound-rule    {"id":"${rule}[id]"}
+    Run action    remove-inbound-webhook    {"id":"${hook}[id]"}
+    ${deliveries} =    Run action    list-inbound-webhook-deliveries
+    Should Not Be Equal    ${deliveries}    ${None}
+
+Check if the ns8-parsedmarc instances are listed
+    ${result} =    Run action    list-parsedmarc-modules
+    Should Be Empty    ${result}[modules]
+    ${output} =    Action fails    add-inbound-rule    {"domain":"${ALIAS_DOMAIN}","local_part":"dmarc","action":"parsedmarc"}
+    Should Contain    ${output}    parsedmarc_module_required
+
+Check if the inbound rules of the new features can be removed
+    Run action    remove-inbound-rule    {"id":"${TEAM_ID}"}
+    Run action    remove-inbound-rule    {"id":"${STORE_ID}"}
+    Run action    remove-destination    {"id":"${D1}"}
+    Run action    remove-destination    {"id":"${D2}"}
+    ${list} =    Run action    list-inbound-rules
+    Should Be Empty    ${list}[rules]
     ${result} =    Configure    {"srs_domain":""}
 
 Check if kumomta is removed correctly

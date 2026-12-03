@@ -76,6 +76,11 @@ settings["domains"] = sorted(normalized, key=lambda d: d["domain"])
 settings["api_host"] = settings["api_host"].lower()
 settings["api_allowlist"] = [kumo.normalize_network(n) for n in settings["api_allowlist"]]
 settings["bounce_domain"] = settings["bounce_domain"].lower().rstrip(".")
+settings["srs_domain"] = settings["srs_domain"].lower().rstrip(".")
+settings["forward_arc_domain"] = settings["forward_arc_domain"].lower().rstrip(".")
+settings["reply_domain"] = settings["reply_domain"].lower().rstrip(".")
+for key in ("dmarc_reports_address", "tls_reports_address"):
+    settings[key] = settings[key].strip()
 settings["inbound_routes"] = sorted([{
     "domain": r["domain"].lower(),
     "host": r["host"],
@@ -185,6 +190,13 @@ elif data.get("webhook_signing_secret"):
 elif not kumo.vault_on(settings):
     settings["webhook_signing_secret_set"] = bool(kumo.read_secret("webhook_signing_secret"))
 
+# Submission guards use private files on each sending node.
+for secret in ("suppression_token", "rspamd_password"):
+    if data.get(secret + "_clear"):
+        kumo.remove_secret(secret)
+    elif data.get(secret):
+        kumo.write_secret(secret, data[secret])
+
 # Throttle store of the cluster. ns8-valkey: per-instance credentials
 # from its grant-client action (25cluster), dropped when the store changes.
 # Manual: the password of the input, shared through OpenBao when it is on.
@@ -265,6 +277,9 @@ if "integrations" in data:
             "max_message_rate": integ.get("max_message_rate") or "",
             # Domains the credential may add through the API, 0 = no limit
             "max_domains": int(integ.get("max_domains") or 0),
+            # Address rules and destinations through the API, 0 = no limit
+            "max_addresses": int(integ.get("max_addresses") or 0),
+            "max_destinations": int(integ.get("max_destinations") or 0),
         })
     hashes = new_hashes
     settings["integrations"] = sorted(integrations, key=lambda i: i["name"])

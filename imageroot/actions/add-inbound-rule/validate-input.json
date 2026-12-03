@@ -1,0 +1,153 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Add an inbound address rule",
+    "$id": "http://nethserver.org/json-schema/task/input/kumomta/add-inbound-rule",
+    "examples": [
+        {
+            "domain": "example.org",
+            "local_part": "hello",
+            "action": "forward",
+            "destinations": [
+                "d1a2b3c4d5e6f"
+            ]
+        },
+        {
+            "domain": "example.org",
+            "match": "prefix",
+            "local_part": "sales-",
+            "action": "forward",
+            "destinations": [
+                "d1a2b3c4d5e6f"
+            ],
+            "label": "Sales team"
+        },
+        {
+            "domain": "example.org",
+            "match": "catch_all",
+            "action": "reject"
+        },
+        {
+            "domain": "shop.example",
+            "local_part": "amazon.k7q2",
+            "action": "forward",
+            "destinations": [
+                "d1a2b3c4d5e6f"
+            ],
+            "expires_at": "2027-06-30T00:00:00Z",
+            "label": "Amazon"
+        },
+        {
+            "domain": "shop.example",
+            "local_part": "amazon",
+            "generate": true,
+            "action": "forward",
+            "destinations": [
+                "d1a2b3c4d5e6f",
+                "d6f5e4d3c2b1a"
+            ],
+            "reply_through": true,
+            "max_messages": 100,
+            "label": "Amazon"
+        },
+        {
+            "domain": "example.org",
+            "local_part": "support",
+            "action": "webhook",
+            "webhook_id": "w1a2b3c4d5e6f"
+        }
+    ],
+    "type": "object",
+    "required": [
+        "domain",
+        "action"
+    ],
+    "properties": {
+        "domain": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 253,
+            "description": "Domain of the address. Its MX record points to this MTA"
+        },
+        "match": {
+            "type": "string",
+            "enum": [
+                "exact",
+                "prefix",
+                "suffix",
+                "catch_all"
+            ],
+            "description": "exact: one local part; prefix/suffix: every local part starting/ending with local_part; catch_all: every other address of the domain"
+        },
+        "local_part": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "Local part (before @), prefix or suffix; ignored for catch_all"
+        },
+        "action": {
+            "type": "string",
+            "enum": [
+                "forward",
+                "relay",
+                "reject",
+                "drop",
+                "store",
+                "webhook",
+                "parsedmarc"
+            ],
+            "description": "forward: to the verified destinations; relay: to the inbound route of the domain; reject: answer 550; drop: accept and discard; store: keep the message in the inbound store; webhook: keep it and post a signed event; parsedmarc: deliver DMARC and TLS reports to ns8-parsedmarc"
+        },
+        "destinations": {
+            "type": "array",
+            "maxItems": 10,
+            "items": {
+                "type": "string",
+                "maxLength": 32
+            },
+            "description": "forward: ids of 1 to 10 forwarding destinations (list-destinations)"
+        },
+        "enabled": {
+            "type": "boolean",
+            "description": "Off: the address answers 550"
+        },
+        "expires_at": {
+            "type": "string",
+            "maxLength": 32,
+            "description": "Optional ISO 8601 date-time (2026-12-31T23:59:59Z) after which the address answers 550"
+        },
+        "label": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Free text, for example the shop or event of the address"
+        },
+        "tenant": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "Optional tenant of the messages (logs, webhooks)"
+        },
+        "owner": {
+            "type": "string",
+            "maxLength": 32,
+            "description": "Integration that owns the rule, empty for the administrator"
+        },
+        "webhook_id": {
+            "type": "string",
+            "maxLength": 32,
+            "description": "webhook: id of an inbound webhook endpoint (list-inbound-webhooks)"
+        },
+        "max_messages": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000,
+            "description": "Messages after which the address disables itself; 0 for no limit"
+        },
+        "reply_through": {
+            "type": "boolean",
+            "description": "forward: masked address. Senders see a reverse alias of reply_domain, and the destinations can answer through it"
+        },
+        "generate": {
+            "type": "boolean",
+            "description": "exact match only: random local part; local_part is then an optional prefix (amazon -> amazon.k7q2m9)"
+        }
+    },
+    "additionalProperties": false
+}

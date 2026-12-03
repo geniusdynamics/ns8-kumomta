@@ -28,6 +28,10 @@ ${HOOK_TOKEN}      ci-webhook-bearer-token
 ${HOOK_SECRET}     ci-webhook-signing-secret-2026
 ${METRICS_HOST}    mta-metrics.ns8-ci.test
 ${METRICS_PASS}    CiMetricsPass2026
+# Forwarding (docs/forwarding.md): aliases of ALIAS_DOMAIN forward to a
+# destination of DEFER_DOMAIN, the envelope sender becomes SRS_DOMAIN
+${ALIAS_DOMAIN}    alias.ns8-ci.test
+${SRS_DOMAIN}      fwd.ns8-ci.test
 
 *** Keywords ***
 Run action
@@ -35,7 +39,7 @@ Run action
     ${output}  ${rc} =    Execute Command    api-cli run module/${module_id}/${action} --data '${data}'
     ...    return_rc=True
     Should Be Equal As Integers    ${rc}  0    ${action} failed: ${output}
-    ${result} =    Evaluate    json.loads('''${output}''')    modules=json
+    ${result} =    Evaluate    json.loads($output)    modules=json
     RETURN    ${result}
 
 Get configuration
@@ -58,7 +62,7 @@ Smarthost providers
     ${output}  ${rc} =    Execute Command    api-cli run cluster/get-smarthost --data '{}'
     ...    return_rc=True
     Should Be Equal As Integers    ${rc}  0
-    ${smarthost} =    Evaluate    json.loads('''${output}''')    modules=json
+    ${smarthost} =    Evaluate    json.loads($output)    modules=json
     ${ids} =    Evaluate    [m['mail_id'] for m in $smarthost['mail_server']]
     RETURN    ${ids}
 
@@ -149,6 +153,25 @@ Metrics answer
     Should Match Regexp    ${output}    ^http/\\S+ ${expected}
     RETURN    ${output}
 
+Action fails
+    [Arguments]    ${action}    ${data}
+    ${output}  ${rc} =    Execute Command    api-cli run module/${module_id}/${action} --data '${data}'
+    ...    return_rc=True
+    Should Not Be Equal As Integers    ${rc}  0    ${action} unexpectedly succeeded: ${output}
+    RETURN    ${output}
+
+Alias RCPT reply
+    [Arguments]    ${recipient}
+    ${output}  ${rc} =    Execute Command    python3 ${CHECK} rcpt 127.0.0.1 25 someone@example.net ${recipient}
+    ...    return_rc=True
+    Should Be Equal As Integers    ${rc}  0    ${output}
+    RETURN    ${output}
+
+Inbound message is stored
+    ${result} =    Run action    query-inbound-messages    {"rule_id":"${STORE_ID}"}
+    Should Be True    ${result}[total] >= 1    no stored message yet
+    RETURN    ${result}[messages][0]
+
 State file
     [Arguments]    ${command}
     ${output}  ${rc} =    Execute Command    runagent -m ${module_id} ${command}
@@ -206,7 +229,7 @@ Check if the configuration reads back without secrets
     Should Be Equal As Integers    ${rc}  0
     Should Not Contain    ${output}    ${SMTP_PASS}
     Should Not Contain    ${output}    PRIVATE KEY
-    ${config} =    Evaluate    json.loads('''${output}''')    modules=json
+    ${config} =    Evaluate    json.loads($output)    modules=json
     Should Be Equal    ${config}[hostname]    ${TEST_HOST}
     Should Be Equal As Integers    ${config}[inbound_port]    25
     Should Be Equal    ${config}[smtp_users][0][username]    ${SMTP_USER}
@@ -272,7 +295,7 @@ Check if kumomta is offered as cluster smarthost
     ${output}  ${rc} =    Execute Command    api-cli run cluster/get-smarthost --data '{}'
     ...    return_rc=True
     Should Be Equal As Integers    ${rc}  0
-    ${smarthost} =    Evaluate    json.loads('''${output}''')    modules=json
+    ${smarthost} =    Evaluate    json.loads($output)    modules=json
     ${ids} =    Evaluate    [m['mail_id'] for m in $smarthost['mail_server']]
     Should Contain    ${ids}    ${module_id}
     Should Not Contain    ${output}    ${SMTP_PASS}
@@ -346,7 +369,7 @@ Check if an integration credential can be configured
     ${output}  ${rc} =    Execute Command    api-cli run module/${module_id}/get-configuration --data '{}'
     ...    return_rc=True
     Should Not Contain    ${output}    ${INT_PASS}
-    ${config} =    Evaluate    json.loads('''${output}''')    modules=json
+    ${config} =    Evaluate    json.loads($output)    modules=json
     Should Be Equal    ${config}[integrations][0][name]    ${INT_USER}
     Should Be True    ${config}[integrations][0][password_set]
     Should Be Equal    ${config}[api_endpoints][inject]    https://${API_HOST}/api/inject/v1
@@ -402,6 +425,22 @@ Check if the domain validation is pending without public DNS
     Should Be Equal    ${result}[domains][0][status]    pending
     ${code}  ${reply} =    API call    GET    /api/v1/domains/${TEST_DOMAIN}    ${INT_USER}    ${INT_PASS}
     Should Be Equal    ${code}    404
+
+Check if the DNS records of the sending domains can be published through dnshelper
+    ${output} =    Action fails    publish-dns-records    {}
+    Should Contain    ${output}    dns_publish_disabled
+    # Without dnshelper in the test cluster: the preview reports it
+    ${result} =    Run action    publish-dns-records    {"dry_run":true}
+    ${statuses} =    Evaluate    {d: v['detail'] for d, v in $result['domains'].items()}
+    Should Be Equal    ${statuses}[${API_DOMAIN}]    dnshelper_missing
+    Run action    configure-module    {"dns_publish":true}
+    ${output}  ${rc} =    Execute Command    runagent -m ${module_id} publish-dns-records --print    return_rc=True
+    Should Be Equal As Integers    ${rc}  0    ${output}
+    ${result} =    Run action    list-domains
+    Should Be True    ${result}[dns_publish]
+    ${views} =    Evaluate    {d['domain']: d for d in $result['domains']}
+    Should Be Equal    ${views}[${API_DOMAIN}][dns][detail]    dnshelper_missing
+    Run action    configure-module    {"dns_publish":false}
 
 Check if an unverified domain cannot send
     ${result} =    Inject    inject-unverified@example.net
@@ -475,6 +514,38 @@ Check if a multi-tenant credential takes the tenant from X-Tenant
     [Teardown]    Run Keywords    API call    DELETE    /api/v1/domains/${API_DOMAIN}    ${INT_USER}    ${INT_PASS}
     ...    AND    Configure    {"integrations":[{"name":"${INT_USER}","tenant":"ci-tenant","scopes":["inject","domains"],"max_message_rate":"1000/min"}],"require_verified_domains":true}
 
+Guarded submission shares a recipient cap and handles scanner decisions
+    Put File    ${CURDIR}/fake_rspamd.py    /root/kumomta_fake_rspamd.py
+    Execute Command    systemd-run --unit=kumomta-ci-rspamd python3 /root/kumomta_fake_rspamd.py 18312
+    Configure    {"sink_enabled":true,"require_verified_domains":false,"integrations":[{"name":"${INT_USER}","tenant":"","tenant_prefix":"ci-","scopes":["inject","smtp","domains"]}],"guarded_integrations":["${INT_USER}"],"tenant_policies":{"ci-cap":{"admission_per_hour":2},"ci-hold":{"admission_per_hour":20,"paused":true},"ci-scan":{"admission_per_hour":20}},"rspamd_url":"http://127.0.0.1:18312/checkv2","rspamd_password":"ci-only-rspamd-password"}
+    ${config} =    Get configuration
+    Should Be True    ${config}[rspamd_password_set]
+    Dictionary Should Not Contain Key    ${config}    rspamd_password
+    ${result} =    Inject with tenant    guard-unknown@example.net    ci-missing    ${TEST_DOMAIN}
+    Should Be Equal As Integers    ${result}[fail_count]    1
+    Should Contain    ${result}[errors][0]    configured tenant policy
+    ${result} =    Inject with tenant    guard-paused@example.net    ci-hold    ${TEST_DOMAIN}
+    Should Be Equal As Integers    ${result}[fail_count]    1
+    Should Contain    ${result}[errors][0]    tenant sending is paused
+    ${output}    ${rc} =    Execute Command
+    ...    python3 ${CHECK} submit 127.0.0.1 587 ${INT_USER} '${INT_PASS}' ci@${TEST_DOMAIN} guard-smtp@example.net ci-cap
+    ...    return_rc=True
+    Should Be Equal As Integers    ${rc}    0    ${output}
+    ${result} =    Inject with tenant    guard-http@example.net    ci-cap    ${TEST_DOMAIN}
+    Should Be Equal As Integers    ${result}[success_count]    1
+    ${result} =    Inject with tenant    guard-exhausted@example.net    ci-cap    ${TEST_DOMAIN}
+    Should Be Equal As Integers    ${result}[fail_count]    1
+    Should Contain    ${result}[errors][0]    tenant admission limit reached
+    ${result} =    Inject with tenant    guard-scan-reject@example.net    ci-scan    ${TEST_DOMAIN}
+    Should Be Equal As Integers    ${result}[fail_count]    1
+    Should Contain    ${result}[errors][0]    rejected by outbound content policy
+    Execute Command    systemctl stop kumomta-ci-rspamd
+    ${result} =    Inject with tenant    guard-scanner-down@example.net    ci-scan    ${TEST_DOMAIN}
+    Should Be Equal As Integers    ${result}[fail_count]    1
+    Should Contain    ${result}[errors][0]    outbound content check deferred
+    [Teardown]    Run Keywords    Execute Command    systemctl stop kumomta-ci-rspamd
+    ...    AND    Configure    {"tenant_policies":{},"guarded_integrations":[],"rspamd_url":"","rspamd_password_clear":true,"integrations":[{"name":"${INT_USER}","tenant":"ci-tenant","scopes":["inject","domains"],"max_message_rate":"1000/min"}],"require_verified_domains":true}
+
 Check if sink mode can be turned off
     ${result} =    Configure    {"sink_enabled":false}
     ${ids} =    Warning ids    ${result}
@@ -513,7 +584,7 @@ Check if OpenBao can be enabled
     ${output}  ${rc} =    Execute Command    api-cli run module/${module_id}/get-configuration --data '{}'
     ...    return_rc=True
     Should Not Contain    ${output}    ${VAULT_TOKEN}
-    ${config} =    Evaluate    json.loads('''${output}''')    modules=json
+    ${config} =    Evaluate    json.loads($output)    modules=json
     Should Be True    ${config}[vault_enabled]
     Should Be True    ${config}[vault_token_set]
     ${output} =    Execute Command    runagent -m ${module_id} systemctl --user is-active kumomta.service
@@ -554,7 +625,7 @@ Check if the OpenBao-only secrets are listed
     Should Not Contain    ${output}    PRIVATE KEY
     Should Not Contain    ${output}    ${SMARTHOST_PASS}
     Should Not Contain    ${output}    ${VAULT_TOKEN}
-    ${listing} =    Evaluate    json.loads('''${output}''')    modules=json
+    ${listing} =    Evaluate    json.loads($output)    modules=json
     ${names} =    Evaluate    sorted(i['name'] for i in $listing['items'])
     ${expected} =    Evaluate    sorted(['ci1._domainkey.${TEST_DOMAIN}', 'smarthost_password'])
     Should Be Equal    ${names}    ${expected}
@@ -622,6 +693,146 @@ Check if provisioned mode works against a fake ns8-openbao
     Should Be Equal    ${r}[revoked]    dropped
     Should Be True    ${r}[fallback_local]
     [Teardown]    Execute Command    rm -rf /tmp/kumo-obc
+
+Check if forwarding needs the SRS domain
+    ${output} =    Action fails    add-inbound-rule    {"domain":"${ALIAS_DOMAIN}","local_part":"hello","action":"forward","destinations":["dnone"]}
+    Should Contain    ${output}    srs_domain_required
+
+Check if the SRS domain can be configured
+    ${result} =    Configure    {"srs_domain":"${SRS_DOMAIN}"}
+    ${config} =    Get configuration
+    Should Be Equal    ${config}[srs_domain]    ${SRS_DOMAIN}
+    ${output}  ${rc} =    State file    stat -c %a secrets/srs_key
+    Should Be Equal As Integers    ${rc}  0    ${output}
+    Should Be Equal    ${output}    600
+
+Check if a forwarding destination starts unverified
+    ${dest} =    Run action    add-destination    {"address":"owner@${DEFER_DOMAIN}"}
+    Should Be Equal    ${dest}[status]    pending
+    Set Suite Variable    ${DEST_ID}    ${dest}[id]
+    ${list} =    Run action    list-destinations
+    ${text} =    Evaluate    json.dumps($list)    modules=json
+    Should Not Contain    ${text}    token
+
+Check if an inbound rule can be added and listed
+    ${rule} =    Run action    add-inbound-rule    {"domain":"${ALIAS_DOMAIN}","local_part":"hello","action":"forward","destinations":["${DEST_ID}"],"label":"CI alias"}
+    Should Be Equal    ${rule}[address]    hello@${ALIAS_DOMAIN}
+    Should Be Equal    ${rule}[state]    unverified
+    Set Suite Variable    ${RULE_ID}    ${rule}[id]
+    ${list} =    Run action    list-inbound-rules
+    Should Be True    ${list}[forwarding_enabled]
+    ${ids} =    Evaluate    [r['id'] for r in $list['rules']]
+    Should Contain    ${ids}    ${RULE_ID}
+
+Check if an alias with an unverified destination is deferred
+    ${output} =    Wait Until Keyword Succeeds    1 min    5 sec    Alias RCPT reply    hello@${ALIAS_DOMAIN}
+    Should Start With    ${output}    450
+
+Check if a confirmed destination activates the alias
+    ${dest} =    Run action    confirm-destination    {"id":"${DEST_ID}"}
+    Should Be Equal    ${dest}[status]    verified
+    ${list} =    Run action    list-inbound-rules
+    # A dict, not a comprehension filtering on $RULE_ID: Robot variables
+    # are not visible inside a comprehension's scope
+    ${states} =    Evaluate    {r['id']: r['state'] for r in $list['rules']}
+    Should Be Equal    ${states}[${RULE_ID}]    active
+    ${output} =    Wait Until Keyword Succeeds    1 min    5 sec    Alias RCPT reply    hello@${ALIAS_DOMAIN}
+    Should Start With    ${output}    250
+
+Check if an unknown alias is rejected
+    ${output} =    Alias RCPT reply    nobody@${ALIAS_DOMAIN}
+    Should Start With    ${output}    550
+
+Check if a forged SRS address is rejected
+    ${output} =    Alias RCPT reply    SRS0=AAAAAA=AA=example.com=someone@${SRS_DOMAIN}
+    Should Start With    ${output}    550
+
+Check if a disabled alias is rejected
+    ${rule} =    Run action    update-inbound-rule    {"id":"${RULE_ID}","enabled":false}
+    Should Be Equal    ${rule}[state]    disabled
+    ${output} =    Wait Until Keyword Succeeds    1 min    5 sec    Alias RCPT reply    hello@${ALIAS_DOMAIN}
+    Should Start With    ${output}    550
+
+Check if a destination in use cannot be removed
+    ${output} =    Action fails    remove-destination    {"id":"${DEST_ID}"}
+    Should Contain    ${output}    destination_in_use
+
+Check if the inbound rule and the destination can be removed
+    Run action    remove-inbound-rule    {"id":"${RULE_ID}"}
+    Run action    remove-destination    {"id":"${DEST_ID}"}
+    ${list} =    Run action    list-inbound-rules
+    Should Be Empty    ${list}[rules]
+    ${list} =    Run action    list-destinations
+    Should Be Empty    ${list}[destinations]
+    ${result} =    Configure    {"srs_domain":""}
+
+Check if a rule forwards to several destinations
+    ${result} =    Configure    {"srs_domain":"${SRS_DOMAIN}"}
+    ${d1} =    Run action    add-destination    {"address":"owner@${DEFER_DOMAIN}"}
+    ${d2} =    Run action    add-destination    {"address":"partner@${DEFER_DOMAIN}"}
+    Run action    confirm-destination    {"id":"${d1}[id]"}
+    Run action    confirm-destination    {"id":"${d2}[id]"}
+    Set Suite Variable    ${D1}    ${d1}[id]
+    Set Suite Variable    ${D2}    ${d2}[id]
+    ${rule} =    Run action    add-inbound-rule    {"domain":"${ALIAS_DOMAIN}","local_part":"team","action":"forward","destinations":["${D1}","${D2}"]}
+    Should Be Equal    ${rule}[state]    active
+    ${count} =    Get Length    ${rule}[destinations]
+    Should Be Equal As Integers    ${count}    2
+    Set Suite Variable    ${TEAM_ID}    ${rule}[id]
+    ${output} =    Wait Until Keyword Succeeds    1 min    5 sec    Alias RCPT reply    team@${ALIAS_DOMAIN}
+    Should Start With    ${output}    250
+
+Check if masked addresses need the reply domain
+    ${output} =    Action fails    add-inbound-rule    {"domain":"${ALIAS_DOMAIN}","local_part":"shop","generate":true,"action":"forward","destinations":["${D1}"],"reply_through":true}
+    Should Contain    ${output}    reply_domain_required
+
+Check if a store rule keeps the inbound messages
+    ${rule} =    Run action    add-inbound-rule    {"domain":"${ALIAS_DOMAIN}","local_part":"inbox","action":"store","max_messages":100}
+    Set Suite Variable    ${STORE_ID}    ${rule}[id]
+    Wait Until Keyword Succeeds    1 min    5 sec    Alias RCPT reply    inbox@${ALIAS_DOMAIN}
+    ${output}  ${rc} =    Execute Command    python3 ${CHECK} submit-plain 127.0.0.1 25 ci@${TEST_DOMAIN} inbox@${ALIAS_DOMAIN}
+    ...    return_rc=True
+    Should Be Equal As Integers    ${rc}  0    ${output}
+    ${message} =    Wait Until Keyword Succeeds    2 min    5 sec    Inbound message is stored
+    Should Be Equal    ${message}[rcpt_to]    inbox@${ALIAS_DOMAIN}
+    ${detail} =    Run action    fetch-inbound-message    {"id":"${message}[id]"}
+    Should Be Equal    ${detail}[subject]    ns8-kumomta CI
+    Should Contain    ${detail}[text]    Test message
+    ${list} =    Run action    list-inbound-rules
+    ${counts} =    Evaluate    {r['id']: r['message_count'] for r in $list['rules']}
+    Should Be True    ${counts}[${STORE_ID}] >= 1
+    Run action    delete-inbound-message    {"id":"${message}[id]"}
+    ${result} =    Run action    query-inbound-messages    {"rule_id":"${STORE_ID}"}
+    Should Be Equal As Integers    ${result}[total]    0
+
+Check if inbound webhook endpoints can be managed
+    ${hook} =    Run action    add-inbound-webhook    {"url":"https://hooks.ns8-ci.test/inbound","description":"CI"}
+    Should Start With    ${hook}[secret]    whsec_
+    ${list} =    Run action    list-inbound-webhooks
+    ${text} =    Evaluate    json.dumps($list)    modules=json
+    Should Not Contain    ${text}    whsec_
+    ${rule} =    Run action    add-inbound-rule    {"domain":"${ALIAS_DOMAIN}","local_part":"support","action":"webhook","webhook_id":"${hook}[id]"}
+    ${output} =    Action fails    remove-inbound-webhook    {"id":"${hook}[id]"}
+    Should Contain    ${output}    webhook_in_use
+    Run action    remove-inbound-rule    {"id":"${rule}[id]"}
+    Run action    remove-inbound-webhook    {"id":"${hook}[id]"}
+    ${deliveries} =    Run action    list-inbound-webhook-deliveries
+    Should Not Be Equal    ${deliveries}    ${None}
+
+Check if the ns8-parsedmarc instances are listed
+    ${result} =    Run action    list-parsedmarc-modules
+    Should Be Empty    ${result}[modules]
+    ${output} =    Action fails    add-inbound-rule    {"domain":"${ALIAS_DOMAIN}","local_part":"dmarc","action":"parsedmarc"}
+    Should Contain    ${output}    parsedmarc_module_required
+
+Check if the inbound rules of the new features can be removed
+    Run action    remove-inbound-rule    {"id":"${TEAM_ID}"}
+    Run action    remove-inbound-rule    {"id":"${STORE_ID}"}
+    Run action    remove-destination    {"id":"${D1}"}
+    Run action    remove-destination    {"id":"${D2}"}
+    ${list} =    Run action    list-inbound-rules
+    Should Be Empty    ${list}[rules]
+    ${result} =    Configure    {"srs_domain":""}
 
 Check if kumomta is removed correctly
     ${rc} =    Execute Command    remove-module --no-preserve ${module_id}

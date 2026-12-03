@@ -72,6 +72,12 @@
                     :label="$t('domains.status_' + dom.status)"
                   />
                   <NsTag
+                    v-if="dom.dns"
+                    :kind="dnsKind(dom.dns.status)"
+                    :label="$t('domains.dns_' + dom.dns.status)"
+                    :title="dom.dns.detail || dom.dns.zone"
+                  />
+                  <NsTag
                     :kind="dom.key_location === 'missing' ? 'red' : 'green'"
                     :label="$t('domains.key_' + dom.key_location)"
                   />
@@ -489,6 +495,12 @@ export default {
         this.error.configureModule = this.taskErrorMessage(failure);
       }
       this.loading.configureModule = false;
+    },
+    dnsKind(status) {
+      return (
+        { published: "green", in_sync: "green", unmanaged: "gray" }[status] ||
+        "magenta"
+      );
     },
     statusKind(status) {
       return { verified: "green", failed: "red" }[status] || "warm-gray";

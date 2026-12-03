@@ -1,0 +1,102 @@
+{
+    "type": "object",
+    "required": [
+        "id",
+        "domain",
+        "match",
+        "local_part",
+        "action",
+        "enabled",
+        "state",
+        "address",
+        "destinations"
+    ],
+    "properties": {
+        "id": {
+            "type": "string"
+        },
+        "domain": {
+            "type": "string"
+        },
+        "match": {
+            "type": "string"
+        },
+        "local_part": {
+            "type": "string"
+        },
+        "action": {
+            "type": "string"
+        },
+        "enabled": {
+            "type": "boolean"
+        },
+        "expires_at": {
+            "type": "string"
+        },
+        "label": {
+            "type": "string"
+        },
+        "owner": {
+            "type": "string"
+        },
+        "tenant": {
+            "type": "string"
+        },
+        "created": {
+            "type": "string"
+        },
+        "address": {
+            "type": "string"
+        },
+        "state": {
+            "type": "string",
+            "enum": [
+                "active",
+                "disabled",
+                "limit_reached",
+                "expired",
+                "unverified"
+            ]
+        },
+        "destinations": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string"
+                    },
+                    "address": {
+                        "type": "string"
+                    },
+                    "status": {
+                        "type": "string",
+                        "enum": [
+                            "pending",
+                            "verified",
+                            "missing"
+                        ]
+                    }
+                }
+            }
+        },
+        "webhook_id": {
+            "type": "string"
+        },
+        "max_messages": {
+            "type": "integer"
+        },
+        "message_count": {
+            "type": "integer"
+        },
+        "last_message_at": {
+            "type": "string"
+        },
+        "reply_through": {
+            "type": "boolean"
+        }
+    },
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Inbound address rule",
+    "$id": "http://nethserver.org/json-schema/task/output/kumomta/add-inbound-rule"
+}

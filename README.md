@@ -39,10 +39,18 @@ its administration interface.
 
 ## Documentation
 
+Configure [submission guardrails](docs/submission-guardrails.md) for customer
+traffic and review the [sending platform responsibilities](docs/platform-responsibilities.md).
+
+
 - [docs/integration.md](docs/integration.md): integrating a sending
   platform: SMTP or HTTP injection, credentials, tenants and campaigns
 - [docs/domains-and-dkim.md](docs/domains-and-dkim.md): sending domains,
   DKIM, DNS records, validation and status
+- [docs/dns-automation.md](docs/dns-automation.md): DNS records written at
+  the DNS host through ns8-dnshelper by this module and the rest of the mail
+  stack (mailcow, Carbonio, Postal, parsedmarc), ns8-dnsapi for a client
+  portal, ACME DNS-01
 - [docs/webhooks.md](docs/webhooks.md): event types, payload, signature
 - [docs/api.md](docs/api.md): reference of the HTTPS API and the actions,
   with curl examples
@@ -52,6 +60,24 @@ its administration interface.
   store, traffic shaping automation, DKIM keys, failure modes
 - [docs/sending-ips.md](docs/sending-ips.md): sending IPs, overall and
   per-provider limits per IP
+- [docs/forwarding.md](docs/forwarding.md): forwarding mail of domains
+  without mailboxes to verified external inboxes: address rules, SRS,
+  DMARC, ARC, confirmation links
+- [docs/inbound-api.md](docs/inbound-api.md): rules that store messages or
+  post them to an application as signed webhook events; the HTTPS API for
+  addresses, destinations, messages and webhooks
+- [docs/masked-addresses.md](docs/masked-addresses.md): masked addresses
+  that hide the real inbox, with replies through the masked address
+- [docs/parsedmarc.md](docs/parsedmarc.md): DMARC and TLS reports handed to
+  ns8-parsedmarc, report addresses in the DNS records, tenant domain sync
+- [docs/deliverability-monitoring.md](docs/deliverability-monitoring.md):
+  design of the reputation monitoring of the module (Microsoft SNDS and
+  JMRP, Gmail Postmaster, blocklists, alerts)
+- [docs/deliverability-toolkit.md](docs/deliverability-toolkit.md): how to
+  build a full deliverability suite feature by feature: sources, programs,
+  tools, libraries, automation, and what belongs in the customer portal
+- [docs/inbound-routing.md](docs/inbound-routing.md): design of inbound
+  routing, and its implementation status
 
 ## Install
 
@@ -98,6 +124,16 @@ Integration settings: `integrations`, `api_host`, `api_allowlist`,
 `require_verified_domains`, `spf_include`, `bounce_domain`,
 `webhook_signing_secret` (see [docs/api.md](docs/api.md)).
 
+Forwarding settings: `srs_domain`, `forward_arc_domain`,
+`forward_max_received` (see [docs/forwarding.md](docs/forwarding.md)),
+`reply_domain` ([docs/masked-addresses.md](docs/masked-addresses.md)),
+`inbound_retention_days`, `inbound_max_attachment_mb`, `inbound_spam_check`
+([docs/inbound-api.md](docs/inbound-api.md)), `dmarc_reports_address`,
+`tls_reports_address`, `parsedmarc_module`
+([docs/parsedmarc.md](docs/parsedmarc.md)).
+The rules and destinations are not `configure-module` fields: they have
+their own actions.
+
 Other actions:
 
 | Action | Role | Purpose |
@@ -116,6 +152,25 @@ Other actions:
 | `set-peer-access` | admin | grant or revoke an installed peer's access to this instance's DKIM keys and cluster settings |
 | `reveal-dkim-key` | clusterpeer with source approval | DKIM key of a configured domain and selector |
 | `reveal-cluster-settings` | clusterpeer with source approval | cluster store settings, including the password of a manual store |
+| `list-inbound-rules` | reader | forwarding rules of the alias domains, with their state |
+| `add-inbound-rule` | admin | add an address rule: exact, prefix, suffix or catch-all; forward, relay, reject or drop |
+| `update-inbound-rule` | admin | change, enable or disable a rule |
+| `remove-inbound-rule` | admin | remove a rule |
+| `list-destinations` | reader | forwarding destinations and their confirmation status |
+| `add-destination` | admin | add an external address and send its confirmation link |
+| `resend-destination-confirmation` | admin | send a new confirmation link |
+| `confirm-destination` | admin | confirm a destination without the link |
+| `remove-destination` | admin | remove a destination no rule uses |
+| `list-inbound-webhooks` | reader | inbound webhook endpoints, without their secrets |
+| `add-inbound-webhook` | admin | add an endpoint; returns its signing secret once |
+| `update-inbound-webhook` | admin | change an endpoint, rotate its secret |
+| `remove-inbound-webhook` | admin | remove an endpoint no rule uses |
+| `list-inbound-webhook-deliveries` | reader | webhook and ns8-parsedmarc deliveries with their status |
+| `replay-inbound-webhook-delivery` | admin | send a delivery again |
+| `query-inbound-messages` | admin | stored inbound messages |
+| `fetch-inbound-message` | admin | a stored message, parsed |
+| `delete-inbound-message` | admin | delete a stored message |
+| `list-parsedmarc-modules` | reader | ns8-parsedmarc instances of the cluster |
 
 `configure-module` returns `{"warnings": [...]}`: `cluster_degraded` while
 a clustered instance uses local throttles, `sink_mode_enabled`
@@ -377,3 +432,11 @@ Test the module using the `test-module.sh` script:
     ./test-module.sh <NODE_ADDR> ghcr.io/geniusdynamics/kumomta:latest
 
 The tests are made using [Robot Framework](https://robotframework.org/)
+
+Unit and policy tests run without an NS8 node (Python 3.11+, Docker for the
+policy tests, which start the pinned KumoMTA image):
+
+    pip install cryptography jsonschema dnspython
+    python3 -m unittest discover -s tests -p 'test_*.py' -v
+
+The "Unit and policy tests" workflow runs them on every push.

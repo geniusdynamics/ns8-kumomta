@@ -163,9 +163,111 @@ local function apply_integration_policy(msg, name, integ)
     end
   end
   if tenant and tenant ~= '' then
+    if not integration_tenant_allowed(integ, tenant) then
+      kumo.reject(550, '5.7.1 tenant is not allowed for this credential')
+    end
     msg:set_meta('tenant', tenant)
   end
   msg:set_meta('ns8_integration', name)
+  return tenant
+end
+
+local guard_client = kumo.http.build_client { timeout = '3 seconds' }
+
+local function suppression_status(cfg, tenant, integration, recipients)
+  local token = kumo.secrets.load(SECRETS .. '/suppression_token')
+  return guard_client:post(cfg.suppression_url)
+    :header('Content-Type', 'application/json')
+    :header('Authorization', 'Bearer ' .. token)
+    :body(kumo.serde.json_encode {
+      tenant = tenant, integration = integration, recipients = recipients,
+    }):send():status_code()
+end
+
+local function scan_action(cfg, msg)
+  local request = guard_client:post(cfg.rspamd_url)
+    :header('Content-Type', 'application/octet-stream')
+    :body(msg:get_data())
+  if cfg.rspamd_password then
+    request = request:header('Password', kumo.secrets.load(SECRETS .. '/rspamd_password'))
+  end
+  local response = request:send()
+  if response:status_code() ~= 200 then
+    return nil
+  end
+  local result = kumo.serde.json_parse(response:text())
+  if type(result) == 'table' and not result.is_skipped then
+    return result.action
+  end
+  return nil
+end
+
+local function apply_submission_guard(msg, tenant, integration)
+  local cfg = policy_data('submission-guard.toml')
+  if cfg.version ~= 1 then
+    kumo.reject(451, '4.7.1 tenant policy is unavailable')
+  end
+  local rule = tenant and (cfg.tenant or {})[tenant]
+  if not rule then
+    if (cfg.guarded_integrations or {})[integration] then
+      kumo.reject(550, '5.7.1 a configured tenant policy is required')
+    end
+    return false
+  end
+  if rule.paused then
+    kumo.reject(451, '4.7.1 tenant sending is paused')
+  end
+  if cfg.clustered and not INIT.redis then
+    kumo.reject(451, '4.7.1 shared tenant admission limits are unavailable')
+  end
+
+  local recipients = {}
+  for _, address in ipairs(msg:recipient_list()) do
+    recipients[#recipients + 1] = address.email
+  end
+  if #recipients == 0 then
+    kumo.reject(451, '4.7.1 missing envelope recipients')
+  end
+
+  -- Charge the admission budget before external checks. Rejected recipients
+  -- also consume capacity, so repeated rejected requests cannot bypass it.
+  local ok, allowed = pcall(function()
+    local throttle = kumo.make_throttle('ns8-admission-' .. tenant, rule.admission_per_hour .. '/h')
+    for _ = 1, #recipients do
+      if throttle:throttle().throttled then
+        return false
+      end
+    end
+    return true
+  end)
+  if not ok then
+    kumo.reject(451, '4.7.1 tenant admission limits are unavailable')
+  end
+  if not allowed then
+    kumo.reject(451, '4.7.1 tenant admission limit reached')
+  end
+
+  if cfg.suppression_url and cfg.suppression_url ~= '' then
+    ok, allowed = pcall(suppression_status, cfg, tenant, integration, recipients)
+    if ok and allowed == 403 then
+      kumo.reject(550, '5.7.1 recipient blocked by suppression policy')
+    end
+    if not ok or allowed ~= 204 then
+      kumo.reject(451, '4.7.1 suppression check unavailable')
+    end
+  end
+  if cfg.rspamd_url and cfg.rspamd_url ~= '' then
+    local scanned, action = pcall(scan_action, cfg, msg)
+    if scanned and action == 'reject' then
+      kumo.reject(550, '5.7.1 rejected by outbound content policy')
+    end
+    -- Keep the submitted content intact. Rspamd header or subject rewrites,
+    -- challenges and unknown actions require an operator to handle the policy.
+    if not scanned or (action ~= 'no action' and action ~= 'accept') then
+      kumo.reject(451, '4.7.1 outbound content check deferred')
+    end
+  end
+  return true
 end
 
 -- X-Tenant and X-Campaign headers select the tenant and campaign of the
@@ -210,7 +312,7 @@ if INIT.webhook then
     name = 'ns8_webhook',
     log_parameters = {
       headers = { 'Subject', 'Message-ID' },
-      meta = { 'tenant', 'campaign', 'extra', 'x_message_ref' },
+      meta = { 'tenant', 'campaign', 'extra', 'x_message_ref', 'inbound_rule' },
     },
     filter = function(msg, hook_name)
       local record = msg:get_meta 'log_record'
@@ -298,7 +400,7 @@ kumo.on('init', function()
   kumo.configure_local_logs {
     log_dir = '/var/log/kumomta',
     max_segment_duration = '1 minute',
-    meta = { 'tenant', 'campaign', 'extra', 'x_message_ref' },
+    meta = { 'tenant', 'campaign', 'extra', 'x_message_ref', 'inbound_rule' },
   }
 
   -- bounce_classification of the Bounce, TransientFailure and OOB records
@@ -384,37 +486,8 @@ kumo.on('smtp_server_auth_plain', function(authz, authc, password, conn_meta)
   return check_password(integration_allows(authc, 'smtp'), password)
 end)
 
--- Relaying: authenticated clients and trusted networks relay anywhere;
--- anyone else can only send to the inbound domains
-kumo.on('get_listener_domain', function(domain, listener, conn_meta)
-  -- Return path and feedback domains: bounces (OOB) and ARF reports are
-  -- logged as OOB and Feedback records, never relayed
-  local platform = policy_data('platform.toml')
-  local lower = string.lower(domain)
-  if platform.bounce_domain and platform.bounce_domain ~= '' then
-    local is_bounce = (lower == string.lower(platform.bounce_domain))
-    for _, d in ipairs(platform.return_path_domains or {}) do
-      if lower == d then
-        is_bounce = true
-      end
-    end
-    if is_bounce then
-      return kumo.make_listener_domain {
-        log_oob = true,
-        log_arf = true,
-      }
-    end
-  end
-  if is_trusted(conn_meta) then
-    return kumo.make_listener_domain {
-      relay_to = true,
-    }
-  end
-  return get_inbound_domain(domain, listener, conn_meta)
-end)
-
 -- DKIM signing of the messages of trusted clients
-local function dkim_sign(msg)
+local function dkim_sign(msg, required)
   local data = policy_data('dkim_data.toml')
   local from = msg:from_header()
   if not from or not data.domain then
@@ -453,37 +526,857 @@ local function dkim_sign(msg)
     msg:dkim_sign(signer)
   end)
   if not ok then
-    -- Deliver unsigned rather than losing the message
     kumo.log_error(string.format('ns8: DKIM signing for %s failed: %s', domain, err))
+    if required then
+      kumo.reject(451, '4.7.1 DKIM signing unavailable')
+    end
   end
 end
 
-kumo.on('smtp_server_message_received', function(msg)
+-- Inbound address rules, forwarding and SRS (docs/inbound-routing.md).
+-- inbound_rules.toml (inbound_policy_data in kumomta_ns8.py) holds the
+-- active rules by domain: exact local parts, prefixes and suffixes
+-- (longest first) and the catch-all, each with its action, forwarding
+-- addresses and optional expiry (epoch seconds).
+local function inbound_data()
+  return policy_data('inbound_rules.toml')
+end
+
+-- SRS0=<hash>=<timestamp>=<domain>=<local part>@<srs_domain>. The hash is
+-- the first SRS_HASH_LENGTH base32 characters of HMAC-SHA256 (key: the
+-- srs_key secret) over the lowercased timestamp, domain and local part;
+-- the timestamp is the day number modulo 1024 in two base32 characters.
+-- srs_encode/srs_decode of kumomta_ns8.py compute the same values.
+local SRS_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
+local SRS_HASH_LENGTH = 6
+local SRS_MAX_AGE_DAYS = 21
+
+local function srs_day()
+  return math.floor(os.time() / 86400) % 1024
+end
+
+local function srs_timestamp(day)
+  local hi = math.floor(day / 32) % 32
+  local lo = day % 32
+  return SRS_ALPHABET:sub(hi + 1, hi + 1) .. SRS_ALPHABET:sub(lo + 1, lo + 1)
+end
+
+local function srs_hash(timestamp, domain, user)
+  local mac = kumo.digest.hmac_sha256(
+    KEYS.srs_key,
+    string.lower(timestamp .. domain .. user)
+  )
+  return string.sub(mac.base32, 1, SRS_HASH_LENGTH)
+end
+
+local function srs_encode(user, domain, srs_domain)
+  local timestamp = srs_timestamp(srs_day())
+  return string.format(
+    'SRS0=%s=%s=%s=%s@%s',
+    srs_hash(timestamp, domain, user),
+    timestamp,
+    domain,
+    user,
+    srs_domain
+  )
+end
+
+-- Original address of an SRS0 local part, or nil when it is not one of
+-- ours, its hash is wrong or it is too old
+local function srs_decode(user)
+  local fields = {}
+  local rest = user
+  for _ = 1, 4 do
+    local pos = string.find(rest, '=', 1, true)
+    if not pos then
+      return nil
+    end
+    table.insert(fields, string.sub(rest, 1, pos - 1))
+    rest = string.sub(rest, pos + 1)
+  end
+  local tag, mac, timestamp, domain = fields[1], fields[2], fields[3], fields[4]
+  local local_part = rest
+  if string.upper(tag) ~= 'SRS0' or #timestamp ~= 2 or local_part == '' then
+    return nil
+  end
+  timestamp = string.upper(timestamp)
+  local hi = string.find(SRS_ALPHABET, timestamp:sub(1, 1), 1, true)
+  local lo = string.find(SRS_ALPHABET, timestamp:sub(2, 2), 1, true)
+  if not hi or not lo then
+    return nil
+  end
+  local ok, expected = pcall(srs_hash, timestamp, domain, local_part)
+  if not ok or string.upper(mac) ~= expected then
+    return nil
+  end
+  local day = (hi - 1) * 32 + (lo - 1)
+  if (srs_day() - day) % 1024 > SRS_MAX_AGE_DAYS then
+    return nil
+  end
+  return local_part .. '@' .. domain
+end
+
+-- The rule of a recipient: (rule, true) for a domain with rules, the rule
+-- being nil when no rule matches; (nil, false) for other domains. Plus
+-- addressing (user+tag) falls back to the exact rule of the user.
+local function find_inbound_rule(user, domain)
+  local dom = (inbound_data().domain or {})[domain]
+  if not dom then
+    return nil, false
+  end
+  user = string.lower(user or '')
+  local exact = dom.exact or {}
+  local rule = exact[user]
+  if not rule then
+    local base = user:match '^([^+]+)%+'
+    if base then
+      rule = exact[base]
+    end
+  end
+  if not rule then
+    for _, entry in ipairs(dom.prefix or {}) do
+      if user:sub(1, #entry.value) == entry.value then
+        rule = entry
+        break
+      end
+    end
+  end
+  if not rule then
+    for _, entry in ipairs(dom.suffix or {}) do
+      if #user >= #entry.value and user:sub(-#entry.value) == entry.value then
+        rule = entry
+        break
+      end
+    end
+  end
+  if not rule then
+    rule = dom.catch_all
+  end
+  if rule and rule.expires and rule.expires <= os.time() then
+    rule = nil
+  end
+  return rule, true
+end
+
+local function is_srs_domain(domain)
+  local srs_domain = inbound_data().srs_domain or ''
+  return srs_domain ~= '' and domain == srs_domain
+end
+
+local function is_reply_domain(domain)
+  local reply_domain = inbound_data().reply_domain or ''
+  return reply_domain ~= '' and domain == reply_domain
+end
+
+local function is_rule_domain(domain)
+  return (inbound_data().domain or {})[domain] ~= nil
+end
+
+-- Envelope sender of a forwarded message (and of a returned bounce) whose
+-- original sender is null: an address of the SRS domain, so the relay
+-- check of kumod passes (relay_from of the SRS domain, below). A bounce
+-- of that message comes back to this address, which is refused (it is not
+-- an SRS address), so there is no bounce loop.
+local function null_sender(srs_domain)
+  return 'mailer-daemon@' .. srs_domain
+end
+
+local function reject_unknown()
+  kumo.reject(550, '5.1.1 no such recipient here')
+end
+
+local function reject_unverified()
+  kumo.reject(
+    450,
+    '4.2.1 the forwarding address of this recipient is not confirmed yet, try again later'
+  )
+end
+
+local function address_string(addr)
+  if addr == nil then
+    return ''
+  end
+  local ok, value = pcall(tostring, addr)
+  return ok and value or ''
+end
+
+-- Internal endpoints of kumomta-api on the loopback (inbound store,
+-- counters, reverse aliases), authenticated with KEYS.internal_token
+local internal_client = kumo.http.build_client { timeout = '20 seconds' }
+
+local function internal_request(method, path, body, content_type)
+  local base = inbound_data().internal_url or ''
+  if base == '' then
+    error('kumomta-api has no port')
+  end
+  local request
+  if method == 'GET' then
+    request = internal_client:get(base .. path)
+  else
+    request = internal_client:post(base .. path)
+      :header('Content-Type', content_type or 'application/json')
+      :body(body or '')
+  end
+  return request:header('X-NS8-Internal-Token', kumo.secrets.load(KEYS.internal_token))
+end
+
+local function internal_json(method, path, value)
+  local body = value and kumo.serde.json_encode(value) or nil
+  local response = internal_request(method, path, body):send()
+  local code = response:status_code()
+  if code == 404 then
+    return nil
+  end
+  if code ~= 200 then
+    error(string.format('kumomta-api answered %d for %s', code, path))
+  end
+  return kumo.serde.json_parse(response:text())
+end
+
+-- Reverse alias of a masked address (docs/masked-addresses.md): the
+-- masked address, its contact and its verified destinations, or nil.
+-- Cached for a minute: the RCPT check and the message use it.
+local lookup_reverse = kumo.memoize(function(token)
+  local ok, entry = pcall(internal_json, 'GET', '/reverse/' .. token)
+  if not ok then
+    error(entry)
+  end
+  return entry or false
+end, { name = 'ns8_reverse_alias', ttl = '60 seconds', capacity = 10000 })
+
+-- The first address of a header value: "Name <user@domain>" or a bare
+-- address
+local function header_address(value)
+  if not value or value == '' then
+    return nil
+  end
+  local addr = value:match '<([^>]+)>' or value:match '([^%s,;]+@[^%s,;]+)'
+  return addr and string.lower(addr) or nil
+end
+
+local function header_display_name(value)
+  if not value then
+    return ''
+  end
+  local name = value:match '^%s*"([^"]*)"%s*<' or value:match '^%s*([^<"]-)%s*<'
+  name = (name or ''):gsub('[%c"\\]', ''):gsub('^%s+', ''):gsub('%s+$', '')
+  return name
+end
+
+-- Rspamd scan of an inbound message (inbound_spam_check, with the worker
+-- of rspamd_url): the Rspamd action, or nil when the scan failed
+local function inbound_scan(msg, conn_meta)
+  local cfg = policy_data('submission-guard.toml')
+  if not cfg.rspamd_url or cfg.rspamd_url == '' then
+    return nil
+  end
+  local ok, result = pcall(function()
+    local request = internal_client:post(cfg.rspamd_url)
+      :header('Content-Type', 'application/octet-stream')
+      :header('From', address_string(msg:sender()))
+      :header('Helo', (conn_meta and conn_meta:get_meta 'ehlo_domain') or '')
+      :header('Hostname', INIT.hostname)
+      :body(msg:get_data())
+    local ip = peer_ip(conn_meta or msg)
+    if ip and ip ~= '' then
+      request = request:header('IP', ip)
+    end
+    for _, rcpt in ipairs(msg:recipient_list()) do
+      request = request:header('Rcpt', address_string(rcpt))
+    end
+    if cfg.rspamd_password then
+      request = request:header('Password', kumo.secrets.load(SECRETS .. '/rspamd_password'))
+    end
+    local response = request:send()
+    if response:status_code() ~= 200 then
+      return nil
+    end
+    local parsed = kumo.serde.json_parse(response:text())
+    if type(parsed) ~= 'table' or parsed.is_skipped then
+      return nil
+    end
+    return { action = parsed.action, score = parsed.score }
+  end)
+  if ok then
+    return result
+  end
+  kumo.log_error('ns8: inbound spam check failed: ' .. tostring(result))
+  return nil
+end
+
+-- After smtp_server_message_received, kumod checks relaying again with the
+-- envelope of the message: a forwarded message, whose sender is now an
+-- address of the SRS domain, relays because that domain has relay_from
+-- for every client (get_listener_domain below). No client may therefore
+-- use the SRS domain as its own envelope sender: only this policy writes
+-- such senders. This also stops forwarding loops through this server.
+kumo.on('smtp_server_mail_from', function(sender, conn_meta)
+  if is_srs_domain(string.lower(sender.domain or '')) then
+    kumo.reject(550, '5.7.1 this sender domain is reserved for forwarded mail')
+  end
+end)
+
+-- Unknown addresses of the rule domains, SRS addresses that are not ours
+-- and unknown reverse aliases are refused here, before the message is
+-- transferred
+kumo.on('smtp_server_rcpt_to', function(recipient, conn_meta)
+  local domain = string.lower(recipient.domain or '')
+  if is_srs_domain(domain) then
+    if not srs_decode(recipient.user or '') then
+      kumo.reject(550, '5.1.1 unknown or expired return address')
+    end
+    return
+  end
+  if is_reply_domain(domain) then
+    local ok, entry = pcall(lookup_reverse, string.lower(recipient.user or ''))
+    if not ok then
+      kumo.reject(451, '4.3.0 reverse alias lookup unavailable, try again later')
+    end
+    if not entry or not entry.enabled then
+      reject_unknown()
+    end
+    return
+  end
+  local rule, handled = find_inbound_rule(recipient.user, domain)
+  if not handled then
+    return
+  end
+  if not rule or rule.action == 'reject' then
+    reject_unknown()
+  end
+  if rule.action == 'unverified' then
+    reject_unverified()
+  end
+end)
+
+-- Relaxed DMARC alignment without the public suffix list: the domains are
+-- equal or one is a subdomain of the other
+local function aligned(a, b)
+  if not a or not b or a == '' or b == '' then
+    return false
+  end
+  a, b = string.lower(a), string.lower(b)
+  return a == b
+    or a:sub(-(#b + 1)) == '.' .. b
+    or b:sub(-(#a + 1)) == '.' .. a
+end
+
+-- The p= tag of the DMARC record of a domain, or of its parent domain
+-- (an approximation of the organizational domain); nil without a record
+local function dmarc_policy(domain)
+  local candidates = { domain }
+  local parent = domain:match '^[^.]+%.(.+%..+)$'
+  if parent then
+    table.insert(candidates, parent)
+  end
+  for _, name in ipairs(candidates) do
+    local ok, records = pcall(kumo.dns.lookup_txt, '_dmarc.' .. name)
+    if ok then
+      for _, record in ipairs(records) do
+        if string.lower(record):match '^%s*v%s*=%s*dmarc1' then
+          return string.lower(record:match '[;%s]p%s*=%s*(%a+)' or 'none')
+        end
+      end
+    end
+  end
+  return nil
+end
+
+-- SPF, DKIM, ARC and DMARC of an inbound message. Returns the results
+-- for Authentication-Results and the ARC seal, and the DMARC verdict
+-- (pass, fail, none) with the published policy.
+local function check_authentication(msg, conn_meta)
+  local results = {}
+  local ok, dkim = pcall(function()
+    return msg:dkim_verify()
+  end)
+  if ok then
+    results = dkim
+  end
+  local sender = msg:sender()
+  local sender_domain = sender and sender.domain or ''
+  local spf_pass = false
+  if sender_domain ~= '' then
+    local spf_ok, spf = pcall(
+      kumo.spf.check_host,
+      sender_domain,
+      conn_meta or msg,
+      tostring(sender)
+    )
+    if spf_ok and spf then
+      table.insert(results, spf.result)
+      spf_pass = (spf.disposition == 'pass')
+    end
+  end
+  local arc_ok, arc = pcall(function()
+    return msg:arc_verify()
+  end)
+  if arc_ok and arc then
+    table.insert(results, arc)
+  end
+  local from = msg:from_header()
+  local from_domain = from and string.lower(from.domain or '') or ''
+  local verdict, policy = 'none', nil
+  if from_domain ~= '' then
+    policy = dmarc_policy(from_domain)
+    if policy then
+      verdict = 'fail'
+      if spf_pass and aligned(sender_domain, from_domain) then
+        verdict = 'pass'
+      end
+      for _, r in ipairs(results) do
+        if r.method == 'dkim' and r.result == 'pass'
+          and aligned((r.props or {})['header.d'], from_domain) then
+          verdict = 'pass'
+        end
+      end
+    end
+    table.insert(results, {
+      method = 'dmarc',
+      result = verdict,
+      props = { ['header.from'] = from_domain },
+    })
+  end
+  return results, verdict, policy, (arc_ok and arc and arc.result) or 'none'
+end
+
+local function arc_signer(arc)
+  local key = arc.filename
+  if arc.vault_mount then
+    key = { vault_mount = arc.vault_mount, vault_path = arc.vault_path }
+    if arc.vault_key then
+      key.vault_key = arc.vault_key
+    end
+  end
+  return kumo.dkim.rsa_sha256_signer {
+    domain = arc.domain,
+    selector = arc.selector,
+    headers = { 'From', 'To', 'Cc', 'Subject', 'Date', 'Message-ID', 'Reply-To',
+      'MIME-Version', 'Content-Type' },
+    key = key,
+  }
+end
+
+-- Loop checks of a message about to be forwarded
+local function check_loops(msg, data)
+  local received = msg:get_all_named_header_values 'Received' or {}
+  if #received > (data.max_received or 25) then
+    kumo.reject(554, '5.4.6 mail loop detected: too many hops')
+  end
+  for _, value in ipairs(msg:get_all_named_header_values 'X-NS8-Forwarded' or {}) do
+    if string.lower(value) == string.lower(INIT.hostname) then
+      kumo.reject(554, '5.4.6 mail loop detected: already forwarded by this server')
+    end
+  end
+end
+
+local function srs_sender(msg, data)
+  local sender = msg:sender()
+  if not sender or not sender.domain or sender.domain == '' then
+    msg:set_sender(null_sender(data.srs_domain))
+  elseif string.lower(sender.domain) ~= data.srs_domain then
+    msg:set_sender(srs_encode(sender.user, sender.domain, data.srs_domain))
+  end
+end
+
+local function arc_seal(msg, data, results)
+  if data.arc then
+    -- After every header change: the seal covers the final headers
+    local ok, err = pcall(function()
+      msg:arc_seal(arc_signer(data.arc), INIT.hostname, results)
+    end)
+    if not ok then
+      kumo.log_error(string.format('ns8: ARC seal with %s failed: %s', data.arc.domain, err))
+    end
+  end
+end
+
+-- Headers that carry a signature or authentication results of another hop:
+-- removed when this server rewrites the message and signs it itself
+local RESIGN_HEADERS = { 'DKIM-Signature', 'ARC-Seal', 'ARC-Message-Signature',
+  'ARC-Authentication-Results', 'Authentication-Results' }
+
+-- Masked address, forward direction: the senders see the reverse alias,
+-- never the destination. From becomes "<name> - <user> at <domain>"
+-- <token@reply_domain>, Reply-To and Sender are removed, the message is
+-- signed with the DKIM key of the reply domain. A one-click unsubscribe
+-- link (RFC 8058) disables the masked address.
+local function mask(msg, fan, data)
+  local raw_from = msg:get_first_named_header_value 'From' or ''
+  local original = header_address(raw_from) or address_string(msg:sender())
+  local label = original:gsub('@', ' at ')
+  local name = header_display_name(raw_from)
+  if name ~= '' and string.lower(name) ~= original then
+    label = name .. ' - ' .. label
+  end
+  label = label:gsub('[%c"\\]', '')
+  for _, header in ipairs { 'From', 'Reply-To', 'Sender' } do
+    msg:remove_all_named_headers(header)
+  end
+  for _, header in ipairs(RESIGN_HEADERS) do
+    msg:remove_all_named_headers(header)
+  end
+  msg:prepend_header('From', string.format('"%s" <%s@%s>', label, fan.token, data.reply_domain))
+  msg:prepend_header('X-NS8-Alias', fan.alias)
+  if fan.disable_url and fan.disable_url ~= '' then
+    if msg:get_first_named_header_value 'List-Unsubscribe' then
+      msg:prepend_header('X-NS8-Alias-Disable', '<' .. fan.disable_url .. '>')
+    else
+      msg:prepend_header('List-Unsubscribe', '<' .. fan.disable_url .. '>')
+      msg:prepend_header('List-Unsubscribe-Post', 'List-Unsubscribe=One-Click')
+    end
+  end
+  dkim_sign(msg, true)
+end
+
+-- One forwarded copy (smtp_server_data made one message per destination):
+-- SRS envelope sender, loop protection, the masked address rewrite, ARC
+-- seal of this hop. Without masking, the original headers and body are
+-- not modified, so the original DKIM signature stays valid.
+local function forward_copy(msg, rule, fan, data, results)
+  check_loops(msg, data)
+  srs_sender(msg, data)
+  if rule.reply_through and fan.token and fan.token ~= '' and data.reply_domain ~= '' then
+    mask(msg, fan, data)
+  end
+  msg:prepend_header('X-NS8-Forwarded', INIT.hostname)
+  arc_seal(msg, data, results)
+end
+
+-- SPF pass, or a DKIM pass aligned with the From domain: the reply really
+-- comes from the provider of the destination
+local function sender_authenticated(results, from_domain)
+  for _, r in ipairs(results) do
+    if r.method == 'spf' and r.result == 'pass' then
+      return true
+    end
+    if r.method == 'dkim' and r.result == 'pass' and aligned((r.props or {})['header.d'], from_domain) then
+      return true
+    end
+  end
+  return false
+end
+
+-- Masked address, reply direction: a destination answers a reverse alias.
+-- Only a verified destination of the masked address, authenticated by SPF
+-- or DKIM, may use it. The headers that disclose the real inbox are
+-- removed, the message leaves from the masked address, signed with the key
+-- of its domain, to the contact of the reverse alias.
+local function reply_message(msg, conn_meta, data)
+  local recipient = msg:recipient()
+  local token = string.lower(recipient.user or '')
+  local ok, entry = pcall(lookup_reverse, token)
+  if not ok then
+    kumo.reject(451, '4.3.0 reverse alias lookup unavailable, try again later')
+  end
+  if not entry or not entry.enabled then
+    reject_unknown()
+  end
+  local allowed = {}
+  for _, addr in ipairs(entry.destinations or {}) do
+    allowed[string.lower(addr)] = true
+  end
+  local envelope = string.lower(address_string(msg:sender()))
+  local from = header_address(msg:get_first_named_header_value 'From')
+  if not allowed[envelope] or not from or not allowed[from] then
+    kumo.reject(550, '5.7.1 only the owner of this masked address can reply through it')
+  end
+  local results = check_authentication(msg, conn_meta)
+  if not sender_authenticated(results, from:match '@(.+)$') then
+    kumo.reject(550, '5.7.1 the reply did not pass SPF or DKIM')
+  end
+  check_loops(msg, data)
+  local alias_user, alias_domain = entry.alias:match '^(.+)@(.+)$'
+  -- Remove what discloses the destination: transport traces, signatures,
+  -- provider headers (all X- headers), other recipients
+  for _, header in ipairs { 'Received', 'Return-Path', 'From', 'Sender', 'Reply-To', 'To', 'Cc',
+    'Bcc', 'Message-ID' } do
+    msg:remove_all_named_headers(header)
+  end
+  for _, header in ipairs(RESIGN_HEADERS) do
+    msg:remove_all_named_headers(header)
+  end
+  msg:remove_x_headers()
+  msg:prepend_header('Message-ID', string.format('<%s.reply@%s>', msg:id(), alias_domain))
+  msg:prepend_header('To', '<' .. entry.contact .. '>')
+  msg:prepend_header('From', '<' .. entry.alias .. '>')
+  msg:set_recipient(entry.contact)
+  -- Bounces come back through SRS to the masked address, then to the owner
+  msg:set_sender(srs_encode(alias_user, alias_domain, data.srs_domain))
+  msg:set_meta('inbound_rule', entry.rule_id)
+  dkim_sign(msg, true)
+end
+
+-- Rules counted and masked once per message (not per forwarded copy):
+-- kumomta-api counts the message, enforces max_messages and returns the
+-- reverse alias token of the contact for a masked address
+local function rule_hit(msg, rule, alias)
+  local body = { rule_id = rule.id, alias = alias }
+  if rule.reply_through then
+    local reply_to = header_address(msg:get_first_named_header_value 'Reply-To')
+    local from = header_address(msg:get_first_named_header_value 'From')
+    body.contact = reply_to or from or string.lower(address_string(msg:sender()))
+  end
+  local ok, result = pcall(internal_json, 'POST', '/hit', body)
+  if not ok or not result then
+    if rule.max_messages or rule.reply_through then
+      kumo.log_error('ns8: rule counter unavailable: ' .. tostring(result))
+      kumo.reject(451, '4.3.0 address service unavailable, try again later')
+    end
+    return {}
+  end
+  if result.blocked then
+    reject_unknown()
+  end
+  return result
+end
+
+-- Before kumod splits the transaction into one message per recipient:
+-- the recipients of forward rules become their verified destinations
+-- (several destinations per rule), and ns8_fanout records which rule and
+-- address each destination comes from. Rules are counted here, once per
+-- message, and the inbound spam check scans the message once.
+kumo.on('smtp_server_data', function(msg, conn_meta)
+  local data = inbound_data()
+  local expanded, fanout, seen = {}, {}, {}
+  local changed, inbound = false, false
+  local function add(addr)
+    local key = string.lower(addr)
+    if not seen[key] then
+      seen[key] = true
+      table.insert(expanded, addr)
+    end
+  end
+  for _, recipient in ipairs(msg:recipient_list()) do
+    local addr = address_string(recipient)
+    local domain = string.lower(recipient.domain or '')
+    local rule, handled = find_inbound_rule(recipient.user, domain)
+    if handled and rule then
+      inbound = true
+    end
+    if handled and rule and rule.action == 'forward' and #(rule.to or {}) > 0 then
+      local hit = rule_hit(msg, rule, string.lower(addr))
+      for _, to in ipairs(rule.to) do
+        local key = string.lower(to)
+        if not fanout[key] and not seen[key] then
+          fanout[key] = {
+            rule = rule.id,
+            alias = string.lower(addr),
+            token = hit.token or '',
+            disable_url = hit.disable_url or '',
+          }
+          add(to)
+        end
+      end
+      changed = true
+    else
+      if handled and rule and rule.action ~= 'reject' and rule.action ~= 'unverified'
+        and rule.action ~= 'drop' then
+        rule_hit(msg, rule, string.lower(addr))
+      end
+      add(addr)
+    end
+  end
+  if changed then
+    msg:set_recipient(expanded)
+    msg:set_meta('ns8_fanout', fanout)
+  end
+  if inbound and data.spam_check then
+    local scan = inbound_scan(msg, conn_meta)
+    if not scan then
+      kumo.reject(451, '4.7.1 spam check unavailable, try again later')
+    end
+    if scan.action == 'reject' then
+      kumo.reject(550, '5.7.1 message rejected as spam')
+    elseif scan.action == 'soft reject' or scan.action == 'greylist' then
+      kumo.reject(451, '4.7.1 try again later')
+    elseif scan.action == 'add header' or scan.action == 'rewrite subject' then
+      msg:set_meta('ns8_spam', 'yes')
+      msg:prepend_header('X-Spam', 'Yes')
+      msg:prepend_header('X-Spam-Score', tostring(scan.score or ''))
+    end
+  end
+end)
+
+local INBOUND_QUEUE = 'inbound.ns8.kumomta'
+
+-- A message to a rule domain, the SRS domain or the reply domain, or a
+-- forwarded copy: apply the rule. Returns true when handled here.
+local function inbound_message(msg, conn_meta)
+  local recipient = msg:recipient()
+  local domain = string.lower(recipient.domain or '')
+  local data = inbound_data()
+  local fanout = msg:get_meta 'ns8_fanout'
+  local fan = type(fanout) == 'table' and fanout[string.lower(address_string(recipient))] or nil
+  if fan then
+    local rule = (data.rule or {})[fan.rule]
+    if not rule or rule.action ~= 'forward' then
+      -- The rule changed during the transaction
+      reject_unverified()
+    end
+    msg:set_meta('inbound_rule', rule.id)
+    if rule.tenant and rule.tenant ~= '' then
+      msg:set_meta('tenant', rule.tenant)
+    end
+    if msg:get_meta 'ns8_spam' == 'yes' then
+      kumo.reject(550, '5.7.1 message looks like spam, not forwarded')
+    end
+    local results, verdict, policy, arc_result = check_authentication(msg, conn_meta)
+    if verdict == 'fail' and policy == 'reject' and arc_result ~= 'pass'
+      and not is_trusted(msg) then
+      local from = msg:from_header()
+      kumo.reject(550, string.format(
+        '5.7.1 rejected by the DMARC policy of %s',
+        from and from.domain or 'the sender'
+      ))
+    end
+    msg:add_authentication_results(INIT.hostname, results)
+    forward_copy(msg, rule, fan, data, results)
+    return true
+  end
+  if is_srs_domain(domain) then
+    -- A bounce of a forwarded message: back to the original sender
+    local original = srs_decode(recipient.user or '')
+    if not original then
+      kumo.reject(550, '5.1.1 unknown or expired return address')
+    end
+    msg:set_recipient(original)
+    local sender = msg:sender()
+    if not sender or not sender.domain or sender.domain == '' then
+      msg:set_sender(null_sender(data.srs_domain))
+    end
+    msg:set_meta('inbound_rule', 'srs')
+    return true
+  end
+  if is_reply_domain(domain) then
+    reply_message(msg, conn_meta, data)
+    return true
+  end
+  local rule, handled = find_inbound_rule(recipient.user, domain)
+  if not handled then
+    return false
+  end
+  if not rule or rule.action == 'reject' then
+    reject_unknown()
+  end
+  if rule.action == 'unverified' or rule.action == 'forward' then
+    -- A forward rule always has its copies made by smtp_server_data
+    reject_unverified()
+  end
+  msg:set_meta('inbound_rule', rule.id)
+  if rule.tenant and rule.tenant ~= '' then
+    msg:set_meta('tenant', rule.tenant)
+  end
+  if rule.action == 'drop' then
+    -- The null queue discards the message
+    msg:set_meta('queue', 'null')
+    return true
+  end
+  local results, verdict, policy, arc_result = check_authentication(msg, conn_meta)
+  if verdict == 'fail' and policy == 'reject' and arc_result ~= 'pass'
+    and not is_trusted(msg) and rule.action ~= 'parsedmarc' then
+    local from = msg:from_header()
+    kumo.reject(550, string.format(
+      '5.7.1 rejected by the DMARC policy of %s',
+      from and from.domain or 'the sender'
+    ))
+  end
+  msg:add_authentication_results(INIT.hostname, results)
+  if rule.action == 'store' or rule.action == 'webhook' or rule.action == 'parsedmarc' then
+    -- The ns8_inbound queue hands the message to the inbound store
+    msg:set_meta('ns8_rule', rule.id)
+    msg:set_meta('queue', INBOUND_QUEUE)
+  end
+  -- relay: the inbound route of the domain delivers it (queues.toml)
+  return true
+end
+
+-- Relaying: authenticated clients and trusted networks relay anywhere;
+-- anyone else can only send to the inbound domains
+kumo.on('get_listener_domain', function(domain, listener, conn_meta)
+  -- Return path and feedback domains: bounces (OOB) and ARF reports are
+  -- logged as OOB and Feedback records, never relayed
+  local platform = policy_data('platform.toml')
+  local lower = string.lower(domain)
+  if platform.bounce_domain and platform.bounce_domain ~= '' then
+    local is_bounce = (lower == string.lower(platform.bounce_domain))
+    for _, d in ipairs(platform.return_path_domains or {}) do
+      if lower == d then
+        is_bounce = true
+      end
+    end
+    if is_bounce then
+      return kumo.make_listener_domain {
+        log_oob = true,
+        log_arf = true,
+      }
+    end
+  end
+  -- Domains with inbound rules: accepted from anyone, the recipient is
+  -- checked by smtp_server_rcpt_to
+  if is_rule_domain(lower) then
+    return kumo.make_listener_domain {
+      relay_to = true,
+    }
+  end
+  -- SRS domain: bounces to SRS addresses are accepted from anyone, and
+  -- forwarded messages (envelope sender rewritten to this domain) relay
+  -- from any client. smtp_server_mail_from refuses this domain as the
+  -- sender of a client, so only this policy produces such messages.
+  if is_srs_domain(lower) then
+    return kumo.make_listener_domain {
+      relay_to = true,
+      relay_from = { '0.0.0.0/0', '::/0' },
+    }
+  end
+  -- Reply domain: reverse aliases of the masked addresses, checked by
+  -- smtp_server_rcpt_to; the replies leave with an SRS envelope sender
+  if is_reply_domain(lower) then
+    return kumo.make_listener_domain {
+      relay_to = true,
+    }
+  end
+  if is_trusted(conn_meta) then
+    return kumo.make_listener_domain {
+      relay_to = true,
+    }
+  end
+  return get_inbound_domain(domain, listener, conn_meta)
+end)
+
+kumo.on('smtp_server_message_received', function(msg, conn_meta)
+  if inbound_message(msg, conn_meta) then
+    return
+  end
   if is_trusted(msg) then
     import_tenant_campaign(msg)
     local authz = msg:get_meta 'authz_id'
     local users = load_toml(SECRETS .. '/smtp_users.toml').user or {}
+    local guarded = false
     if authz and not users[authz] then
       local integ = integration_allows(authz, 'smtp')
       if integ then
-        apply_integration_policy(msg, authz, integ)
+        local tenant = apply_integration_policy(msg, authz, integ)
+        guarded = apply_submission_guard(msg, tenant, authz)
       end
     end
-    dkim_sign(msg)
+    dkim_sign(msg, guarded)
   end
 end)
 
 kumo.on('http_message_generated', function(msg)
   import_tenant_campaign(msg)
   local user = msg:get_meta 'http_auth'
+  local guarded = false
   if user and user ~= 'ns8-admin' then
     local integ = integration_allows(user, 'inject')
     if not integ then
       kumo.reject(550, '5.7.1 not authorized to inject')
     end
-    apply_integration_policy(msg, user, integ)
+    local tenant = apply_integration_policy(msg, user, integ)
+    guarded = apply_submission_guard(msg, tenant, user)
   end
-  dkim_sign(msg)
+  dkim_sign(msg, guarded)
 end)
 
 -- Sending rate of the integrations (max_message_rate): the messages wait
@@ -540,6 +1433,35 @@ kumo.on('ns8_sink', function(domain, tenant, campaign)
   return connection
 end)
 
+-- Inbound store: the ns8_inbound "connection" posts the message to
+-- kumomta-api (docs/inbound-api.md). A temporary failure keeps it in the
+-- spool and retries.
+kumo.on('ns8_inbound', function(domain, tenant, campaign)
+  local connection = {}
+  function connection:send(message)
+    local ok, response = pcall(function()
+      return internal_request('POST', '/inbound', message:get_data(), 'message/rfc822')
+        :header('X-NS8-Rule', message:get_meta 'ns8_rule' or '')
+        :header('X-NS8-Mail-From', address_string(message:sender()))
+        :header('X-NS8-Rcpt-To', address_string(message:recipient()))
+        :header('X-NS8-Spam', message:get_meta 'ns8_spam' or '')
+        :send()
+    end)
+    if not ok then
+      kumo.reject(451, '4.3.0 inbound store unavailable: ' .. tostring(response))
+    end
+    local code = response:status_code()
+    if code == 200 then
+      return 'ns8-kumomta inbound store: ' .. response:text()
+    end
+    if code == 422 then
+      kumo.reject(550, '5.3.0 inbound store refused the message: ' .. response:text())
+    end
+    kumo.reject(451, string.format('4.3.0 inbound store answered %d', code))
+  end
+  return connection
+end)
+
 kumo.on('ns8_discard', function(domain, tenant, campaign)
   local connection = {}
   function connection:send(message)
@@ -563,12 +1485,34 @@ kumo.on('get_queue_config', function(domain, tenant, campaign, routing_domain)
   end
   local q = policy_data('queues.toml')
   local default = q.default or {}
+  -- Messages of the store, webhook and parsedmarc rules: handed to the
+  -- inbound store of kumomta-api, retried while it does not answer
+  if domain == INBOUND_QUEUE then
+    return kumo.make_queue_config {
+      protocol = { custom_lua = { constructor = 'ns8_inbound' } },
+      retry_interval = '1 minute',
+      max_retry_interval = '20 minutes',
+      max_age = default.max_age,
+      refresh_strategy = 'Epoch',
+    }
+  end
   local params = {
     egress_pool = default.egress_pool or 'default',
     retry_interval = default.retry_interval,
     max_age = default.max_age,
     refresh_strategy = 'Epoch',
   }
+  if tenant and tenant ~= '' then
+    local cfg = policy_data('submission-guard.toml')
+    local rule = (cfg.tenant or {})[tenant]
+    if cfg.version ~= 1 or (rule and rule.paused) then
+      params.egress_pool = 'ns8-paused'
+      return kumo.make_queue_config(params)
+    end
+    if rule then
+      params.egress_pool = rule.pool or params.egress_pool
+    end
+  end
   if (q.sink or {}).enabled then
     params.protocol = { custom_lua = { constructor = 'ns8_sink' } }
     return kumo.make_queue_config(params)
@@ -589,7 +1533,8 @@ end)
 -- together: named limits, shared through the throttle store of a cluster.
 -- Only real mail destinations count (not the TSA and webhook log hooks).
 local function add_ip_limits(params, domain, egress_source)
-  if not string.find(domain, '.', 1, true) or string.sub(domain, -12) == '.tsa.kumomta' then
+  if not string.find(domain, '.', 1, true) or string.sub(domain, -12) == '.tsa.kumomta'
+    or string.sub(domain, -12) == '.ns8.kumomta' then
     return
   end
   local limits = (policy_data('ip_limits.toml').source or {})[egress_source]

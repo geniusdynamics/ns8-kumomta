@@ -1,0 +1,35 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "List the stored inbound messages",
+    "$id": "http://nethserver.org/json-schema/task/input/kumomta/query-inbound-messages",
+    "type": "object",
+    "examples": [
+        {},
+        {
+            "rule_id": "r1a2b3c4d5e6f",
+            "limit": 20
+        }
+    ],
+    "properties": {
+        "rule_id": {
+            "type": "string",
+            "maxLength": 32
+        },
+        "owner": {
+            "type": "string",
+            "maxLength": 32,
+            "description": "Only the items of this integration ('' for the administrator)"
+        },
+        "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500
+        },
+        "before": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "Message id: the page after it"
+        }
+    },
+    "additionalProperties": false
+}

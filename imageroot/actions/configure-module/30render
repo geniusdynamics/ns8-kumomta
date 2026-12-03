@@ -17,3 +17,5 @@ if restart:
     open(".restart-required", "w").close()
 elif changed:
     open(".reload-required", "w").close()
+# Sending domains or their tenants changed: tell ns8-parsedmarc
+kumo.publish_domains_changed(settings)

@@ -1,0 +1,22 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Confirm a forwarding destination",
+    "$id": "http://nethserver.org/json-schema/task/input/kumomta/confirm-destination",
+    "examples": [
+        {
+            "id": "d1a2b3c4d5e6f"
+        }
+    ],
+    "type": "object",
+    "required": [
+        "id"
+    ],
+    "properties": {
+        "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+        }
+    },
+    "additionalProperties": false
+}

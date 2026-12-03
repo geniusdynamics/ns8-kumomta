@@ -1,0 +1,23 @@
+#!/usr/bin/env python3
+
+#
+# Copyright (C) 2026 Genius Dynamics
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+# ns8-parsedmarc instances of the cluster, for the parsedmarc_module
+# setting (docs/parsedmarc.md). No secrets.
+
+import json
+import re
+import sys
+import agent
+
+rdb = agent.redis_connect()
+nodes = rdb.hgetall("cluster/module_node") or {}
+modules = []
+for module_id, node in sorted(nodes.items()):
+    if re.match(r"^parsedmarc[0-9]+$", module_id):
+        modules.append({"module_id": module_id, "node": str(node),
+                        "ui_name": rdb.get(f"module/{module_id}/ui_name") or ""})
+json.dump({"modules": modules}, fp=sys.stdout)

@@ -1,0 +1,31 @@
+#!/usr/bin/env python3
+
+#
+# Copyright (C) 2026 Genius Dynamics
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+# Inbound address rules with their state (active, disabled, limit_reached,
+# expired, unverified) and message counters and forwarding destinations. No secrets: readers can run it.
+# "owner" limits the list to the rules of one integration.
+# docs/inbound-routing.md
+
+import json
+import sys
+import kumomta_ns8 as kumo
+import kumomta_inbound as inbound
+
+request = {}
+try:
+    request = json.load(sys.stdin) or {}
+except ValueError:
+    pass
+settings = kumo.load_settings()
+counters = inbound.counters()
+rules = [kumo.rule_view(settings, r, counters) for r in settings["inbound_rules"]
+         if "owner" not in request or (r.get("owner") or "") == request["owner"]]
+rules.sort(key=lambda r: (r["domain"], r["match"], r["local_part"]))
+json.dump({"rules": rules, "srs_domain": settings["srs_domain"],
+           "forwarding_enabled": bool(settings["srs_domain"]),
+           "reply_domain": settings["reply_domain"],
+           "reply_through_enabled": bool(settings["reply_domain"] and settings["srs_domain"])}, fp=sys.stdout)

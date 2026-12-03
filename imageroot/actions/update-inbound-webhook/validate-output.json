@@ -1,0 +1,45 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Inbound webhook endpoint",
+    "$id": "http://nethserver.org/json-schema/task/output/kumomta/update-inbound-webhook",
+    "type": "object",
+    "required": [
+        "id",
+        "url"
+    ],
+    "properties": {
+        "id": {
+            "type": "string"
+        },
+        "url": {
+            "type": "string"
+        },
+        "owner": {
+            "type": "string"
+        },
+        "description": {
+            "type": "string"
+        },
+        "enabled": {
+            "type": "boolean"
+        },
+        "created": {
+            "type": "string"
+        },
+        "rules": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "last_status": {
+            "type": "string"
+        },
+        "last_delivery_at": {
+            "type": "string"
+        },
+        "secret": {
+            "type": "string"
+        }
+    }
+}

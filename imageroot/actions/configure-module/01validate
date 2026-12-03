@@ -16,6 +16,7 @@ import re
 import socket
 import subprocess
 import sys
+from urllib.parse import urlsplit
 import agent
 import kumomta_ns8 as kumo
 
@@ -33,10 +34,11 @@ def error(field, value, code):
 
 
 def port_in_use(port):
+    # SO_REUSEADDR: a port in TIME_WAIT after recent SMTP sessions is free
     try:
-        return agent.tcp_port_in_use(port)
+        return kumo.tcp_port_in_use(port)
     except OSError:
-        return False # e.g. no IPv6 on the node
+        return False
 
 
 hostname = (settings["hostname"] or "").lower()
@@ -198,6 +200,28 @@ for dom in data.get("domains", []):
     if not kumo.TENANT_RE.match(dom.get("tenant") or ""):
         error("domains", dom.get("tenant"), "invalid_tenant")
 
+for field, value, code in kumo.submission_guard_errors(settings):
+    error(field, value, code)
+for field, schemes, secret in (
+    ("suppression_url", ("https",), "suppression_token"),
+    ("rspamd_url", ("http", "https"), "rspamd_password"),
+):
+    value = settings[field]
+    if value:
+        try:
+            url = urlsplit(value)
+            valid = (url.scheme in schemes and url.hostname and url.port != 0
+                     and url.username is None and url.password is None
+                     and not url.fragment and not url.query
+                     and not any(c.isspace() or c == "\\" for c in value))
+        except ValueError:
+            valid = False
+        if not valid:
+            error(field, "", "invalid_url")
+    if value and secret == "suppression_token":
+        if data.get(secret + "_clear") or not (data.get(secret) or kumo.read_secret(secret)):
+            error(secret, "", "token_required")
+
 # Integration credentials of the sending platforms
 known_integrations = kumo.read_integrations_secrets()
 smtp_names = set(names) if "smtp_users" in data else set(known)
@@ -244,6 +268,44 @@ if settings["spf_include"] and not re.match(r"^[a-z0-9]+(:[A-Za-z0-9._:/-]+)?$",
     error("spf_include", settings["spf_include"], "invalid_spf_mechanism")
 if settings["bounce_domain"] and not kumo.HOSTNAME_RE.match(settings["bounce_domain"].lower().rstrip(".")):
     error("bounce_domain", settings["bounce_domain"], "invalid_hostname")
+# Forwarding (docs/inbound-routing.md)
+srs_domain = (settings["srs_domain"] or "").lower().rstrip(".")
+if srs_domain:
+    if not kumo.HOSTNAME_RE.match(srs_domain):
+        error("srs_domain", settings["srs_domain"], "invalid_hostname")
+    elif srs_domain in kumo.inbound_rule_domains(current):
+        error("srs_domain", settings["srs_domain"], "domain_has_inbound_rules")
+    elif srs_domain == (settings["bounce_domain"] or "").lower().rstrip("."):
+        error("srs_domain", settings["srs_domain"], "same_as_bounce_domain")
+elif any(r["action"] == "forward" for r in current["inbound_rules"]):
+    error("srs_domain", "", "forward_rules_exist")
+arc_domain = (settings["forward_arc_domain"] or "").lower().rstrip(".")
+if arc_domain and arc_domain not in [d["domain"].lower() for d in settings["domains"]]:
+    error("forward_arc_domain", settings["forward_arc_domain"], "not_a_sending_domain")
+# Masked addresses (docs/masked-addresses.md): the reply domain signs the
+# rewritten messages, so it is a sending domain
+reply_domain = (settings["reply_domain"] or "").lower().rstrip(".")
+if reply_domain:
+    if reply_domain not in [d["domain"].lower() for d in settings["domains"]]:
+        error("reply_domain", settings["reply_domain"], "not_a_sending_domain")
+    elif reply_domain in kumo.inbound_rule_domains(current):
+        error("reply_domain", settings["reply_domain"], "domain_has_inbound_rules")
+    elif reply_domain in (srs_domain, (settings["bounce_domain"] or "").lower().rstrip(".")):
+        error("reply_domain", settings["reply_domain"], "reserved_domain")
+elif any(r.get("reply_through") for r in current["inbound_rules"]):
+    error("reply_domain", "", "masked_rules_exist")
+# Inbound store and ns8-parsedmarc (docs/inbound-api.md, docs/parsedmarc.md)
+if settings["inbound_spam_check"] and not settings["rspamd_url"]:
+    error("inbound_spam_check", True, "rspamd_url_required")
+for key in ("dmarc_reports_address", "tls_reports_address"):
+    value = (settings[key] or "").strip()
+    if value and not kumo.EMAIL_RE.match(value.lower()):
+        error(key, value, "invalid_email")
+module = settings["parsedmarc_module"] or ""
+if module and not re.match(r"^parsedmarc[0-9]+$", module):
+    error("parsedmarc_module", module, "invalid_module")
+elif not module and any(r["action"] == "parsedmarc" for r in current["inbound_rules"]):
+    error("parsedmarc_module", "", "parsedmarc_rules_exist")
 if data.get("webhook_signing_secret") and len(data["webhook_signing_secret"]) < 16:
     error("webhook_signing_secret", "", "password_too_short")
 

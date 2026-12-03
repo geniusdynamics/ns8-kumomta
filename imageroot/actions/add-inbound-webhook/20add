@@ -1,0 +1,27 @@
+#!/usr/bin/env python3
+
+#
+# Copyright (C) 2026 Genius Dynamics
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+# Add an inbound webhook endpoint. The returned signing secret is shown
+# once (X-KumoMTA-Signature, docs/inbound-api.md); it is kept in a 0600 file.
+
+import json
+import sys
+import agent
+import kumomta_ns8 as kumo
+
+request = json.load(sys.stdin)
+with kumo.settings_lock():
+    settings = kumo.load_settings()
+    try:
+        hook, secret = kumo.add_webhook(settings, request["url"], request.get("owner") or "",
+                                        request.get("description") or "")
+    except kumo.InboundError as ex:
+        agent.set_status("validation-failed")
+        json.dump([{"field": ex.field, "parameter": ex.field, "value": ex.value, "error": ex.code}], fp=sys.stdout)
+        sys.exit(3)
+    kumo.save_settings(settings)
+json.dump(dict(kumo.webhook_view(settings, hook), secret=secret), fp=sys.stdout)

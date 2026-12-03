@@ -1,0 +1,22 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Delete a stored inbound message",
+    "$id": "http://nethserver.org/json-schema/task/input/kumomta/delete-inbound-message",
+    "type": "object",
+    "examples": [
+        {
+            "id": "m1a2b3c4d5e6f7a8b"
+        }
+    ],
+    "required": [
+        "id"
+    ],
+    "properties": {
+        "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+        }
+    },
+    "additionalProperties": false
+}

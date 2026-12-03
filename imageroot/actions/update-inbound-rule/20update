@@ -1,0 +1,29 @@
+#!/usr/bin/env python3
+
+#
+# Copyright (C) 2026 Genius Dynamics
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+# Change an inbound address rule: any field of add-inbound-rule but the
+# owner, for example "enabled": false to disable the address.
+# docs/inbound-routing.md
+
+import json
+import sys
+import agent
+import kumomta_ns8 as kumo
+
+request = json.load(sys.stdin)
+rule_id = request.pop("id")
+with kumo.settings_lock():
+    settings = kumo.load_settings()
+    try:
+        rule = kumo.update_rule(settings, rule_id, request)
+    except kumo.InboundError as ex:
+        agent.set_status("validation-failed")
+        json.dump([{"field": ex.field, "parameter": ex.field, "value": ex.value, "error": ex.code}], fp=sys.stdout)
+        sys.exit(3)
+    kumo.save_settings(settings)
+    kumo.apply_policy()
+json.dump(kumo.rule_view(settings, rule), fp=sys.stdout)

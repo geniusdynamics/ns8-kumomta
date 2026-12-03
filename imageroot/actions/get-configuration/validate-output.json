@@ -468,6 +468,24 @@
         "bounce_domain": {
             "type": "string"
         },
+        "srs_domain": {
+            "type": "string"
+        },
+        "forward_arc_domain": {
+            "type": "string"
+        },
+        "forward_max_received": {
+            "type": "integer"
+        },
+        "inbound_summary": {
+            "type": "object",
+            "description": "Counts of the inbound rules and forwarding destinations (list-inbound-rules and list-destinations return them)",
+            "properties": {
+                "rules": {"type": "integer"},
+                "destinations": {"type": "integer"},
+                "pending_destinations": {"type": "integer"}
+            }
+        },
         "webhook_signing_secret_set": {
             "type": "boolean"
         },

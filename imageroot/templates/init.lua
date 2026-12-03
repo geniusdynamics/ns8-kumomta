@@ -210,7 +210,7 @@ if INIT.webhook then
     name = 'ns8_webhook',
     log_parameters = {
       headers = { 'Subject', 'Message-ID' },
-      meta = { 'tenant', 'campaign', 'extra', 'x_message_ref' },
+      meta = { 'tenant', 'campaign', 'extra', 'x_message_ref', 'inbound_rule' },
     },
     filter = function(msg, hook_name)
       local record = msg:get_meta 'log_record'
@@ -298,7 +298,7 @@ kumo.on('init', function()
   kumo.configure_local_logs {
     log_dir = '/var/log/kumomta',
     max_segment_duration = '1 minute',
-    meta = { 'tenant', 'campaign', 'extra', 'x_message_ref' },
+    meta = { 'tenant', 'campaign', 'extra', 'x_message_ref', 'inbound_rule' },
   }
 
   -- bounce_classification of the Bounce, TransientFailure and OOB records
@@ -384,6 +384,395 @@ kumo.on('smtp_server_auth_plain', function(authz, authc, password, conn_meta)
   return check_password(integration_allows(authc, 'smtp'), password)
 end)
 
+-- Inbound address rules, forwarding and SRS (docs/inbound-routing.md).
+-- inbound_rules.toml (inbound_policy_data in kumomta_ns8.py) holds the
+-- active rules by domain: exact local parts, prefixes and suffixes
+-- (longest first) and the catch-all, each with its action, forwarding
+-- addresses and optional expiry (epoch seconds).
+local function inbound_data()
+  return policy_data('inbound_rules.toml')
+end
+
+-- SRS0=<hash>=<timestamp>=<domain>=<local part>@<srs_domain>. The hash is
+-- the first SRS_HASH_LENGTH base32 characters of HMAC-SHA256 (key: the
+-- srs_key secret) over the lowercased timestamp, domain and local part;
+-- the timestamp is the day number modulo 1024 in two base32 characters.
+-- srs_encode/srs_decode of kumomta_ns8.py compute the same values.
+local SRS_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
+local SRS_HASH_LENGTH = 6
+local SRS_MAX_AGE_DAYS = 21
+
+local function srs_day()
+  return math.floor(os.time() / 86400) % 1024
+end
+
+local function srs_timestamp(day)
+  local hi = math.floor(day / 32) % 32
+  local lo = day % 32
+  return SRS_ALPHABET:sub(hi + 1, hi + 1) .. SRS_ALPHABET:sub(lo + 1, lo + 1)
+end
+
+local function srs_hash(timestamp, domain, user)
+  local mac = kumo.digest.hmac_sha256(
+    KEYS.srs_key,
+    string.lower(timestamp .. domain .. user)
+  )
+  return string.sub(mac.base32, 1, SRS_HASH_LENGTH)
+end
+
+local function srs_encode(user, domain, srs_domain)
+  local timestamp = srs_timestamp(srs_day())
+  return string.format(
+    'SRS0=%s=%s=%s=%s@%s',
+    srs_hash(timestamp, domain, user),
+    timestamp,
+    domain,
+    user,
+    srs_domain
+  )
+end
+
+-- Original address of an SRS0 local part, or nil when it is not one of
+-- ours, its hash is wrong or it is too old
+local function srs_decode(user)
+  local fields = {}
+  local rest = user
+  for _ = 1, 4 do
+    local pos = string.find(rest, '=', 1, true)
+    if not pos then
+      return nil
+    end
+    table.insert(fields, string.sub(rest, 1, pos - 1))
+    rest = string.sub(rest, pos + 1)
+  end
+  local tag, mac, timestamp, domain = fields[1], fields[2], fields[3], fields[4]
+  local local_part = rest
+  if string.upper(tag) ~= 'SRS0' or #timestamp ~= 2 or local_part == '' then
+    return nil
+  end
+  timestamp = string.upper(timestamp)
+  local hi = string.find(SRS_ALPHABET, timestamp:sub(1, 1), 1, true)
+  local lo = string.find(SRS_ALPHABET, timestamp:sub(2, 2), 1, true)
+  if not hi or not lo then
+    return nil
+  end
+  local ok, expected = pcall(srs_hash, timestamp, domain, local_part)
+  if not ok or string.upper(mac) ~= expected then
+    return nil
+  end
+  local day = (hi - 1) * 32 + (lo - 1)
+  if (srs_day() - day) % 1024 > SRS_MAX_AGE_DAYS then
+    return nil
+  end
+  return local_part .. '@' .. domain
+end
+
+-- The rule of a recipient: (rule, true) for a domain with rules, the rule
+-- being nil when no rule matches; (nil, false) for other domains. Plus
+-- addressing (user+tag) falls back to the exact rule of the user.
+local function find_inbound_rule(user, domain)
+  local dom = (inbound_data().domain or {})[domain]
+  if not dom then
+    return nil, false
+  end
+  user = string.lower(user or '')
+  local exact = dom.exact or {}
+  local rule = exact[user]
+  if not rule then
+    local base = user:match '^([^+]+)%+'
+    if base then
+      rule = exact[base]
+    end
+  end
+  if not rule then
+    for _, entry in ipairs(dom.prefix or {}) do
+      if user:sub(1, #entry.value) == entry.value then
+        rule = entry
+        break
+      end
+    end
+  end
+  if not rule then
+    for _, entry in ipairs(dom.suffix or {}) do
+      if #user >= #entry.value and user:sub(-#entry.value) == entry.value then
+        rule = entry
+        break
+      end
+    end
+  end
+  if not rule then
+    rule = dom.catch_all
+  end
+  if rule and rule.expires and rule.expires <= os.time() then
+    rule = nil
+  end
+  return rule, true
+end
+
+local function is_srs_domain(domain)
+  local srs_domain = inbound_data().srs_domain or ''
+  return srs_domain ~= '' and domain == srs_domain
+end
+
+local function is_rule_domain(domain)
+  return (inbound_data().domain or {})[domain] ~= nil
+end
+
+-- Envelope sender of a forwarded message (and of a returned bounce) whose
+-- original sender is null: an address of the SRS domain, so the relay
+-- check of kumod passes (relay_from of the SRS domain, below). A bounce
+-- of that message comes back to this address, which is refused (it is not
+-- an SRS address), so there is no bounce loop.
+local function null_sender(srs_domain)
+  return 'mailer-daemon@' .. srs_domain
+end
+
+local function reject_unknown()
+  kumo.reject(550, '5.1.1 no such recipient here')
+end
+
+local function reject_unverified()
+  kumo.reject(
+    450,
+    '4.2.1 the forwarding address of this recipient is not confirmed yet, try again later'
+  )
+end
+
+-- After smtp_server_message_received, kumod checks relaying again with the
+-- envelope of the message: a forwarded message, whose sender is now an
+-- address of the SRS domain, relays because that domain has relay_from
+-- for every client (get_listener_domain below). No client may therefore
+-- use the SRS domain as its own envelope sender: only this policy writes
+-- such senders. This also stops forwarding loops through this server.
+kumo.on('smtp_server_mail_from', function(sender, conn_meta)
+  if is_srs_domain(string.lower(sender.domain or '')) then
+    kumo.reject(550, '5.7.1 this sender domain is reserved for forwarded mail')
+  end
+end)
+
+-- Unknown addresses of the rule domains, and SRS addresses that are not
+-- ours, are refused here, before the message is transferred
+kumo.on('smtp_server_rcpt_to', function(recipient, conn_meta)
+  local domain = string.lower(recipient.domain or '')
+  if is_srs_domain(domain) then
+    if not srs_decode(recipient.user or '') then
+      kumo.reject(550, '5.1.1 unknown or expired return address')
+    end
+    return
+  end
+  local rule, handled = find_inbound_rule(recipient.user, domain)
+  if not handled then
+    return
+  end
+  if not rule or rule.action == 'reject' then
+    reject_unknown()
+  end
+  if rule.action == 'unverified' then
+    reject_unverified()
+  end
+end)
+
+-- Relaxed DMARC alignment without the public suffix list: the domains are
+-- equal or one is a subdomain of the other
+local function aligned(a, b)
+  if not a or not b or a == '' or b == '' then
+    return false
+  end
+  a, b = string.lower(a), string.lower(b)
+  return a == b
+    or a:sub(-(#b + 1)) == '.' .. b
+    or b:sub(-(#a + 1)) == '.' .. a
+end
+
+-- The p= tag of the DMARC record of a domain, or of its parent domain
+-- (an approximation of the organizational domain); nil without a record
+local function dmarc_policy(domain)
+  local candidates = { domain }
+  local parent = domain:match '^[^.]+%.(.+%..+)$'
+  if parent then
+    table.insert(candidates, parent)
+  end
+  for _, name in ipairs(candidates) do
+    local ok, records = pcall(kumo.dns.lookup_txt, '_dmarc.' .. name)
+    if ok then
+      for _, record in ipairs(records) do
+        if string.lower(record):match '^%s*v%s*=%s*dmarc1' then
+          return string.lower(record:match '[;%s]p%s*=%s*(%a+)' or 'none')
+        end
+      end
+    end
+  end
+  return nil
+end
+
+-- SPF, DKIM, ARC and DMARC of an inbound message. Returns the results
+-- for Authentication-Results and the ARC seal, and the DMARC verdict
+-- (pass, fail, none) with the published policy.
+local function check_authentication(msg, conn_meta)
+  local results = {}
+  local ok, dkim = pcall(function()
+    return msg:dkim_verify()
+  end)
+  if ok then
+    results = dkim
+  end
+  local sender = msg:sender()
+  local sender_domain = sender and sender.domain or ''
+  local spf_pass = false
+  if sender_domain ~= '' then
+    local spf_ok, spf = pcall(
+      kumo.spf.check_host,
+      sender_domain,
+      conn_meta or msg,
+      tostring(sender)
+    )
+    if spf_ok and spf then
+      table.insert(results, spf.result)
+      spf_pass = (spf.disposition == 'pass')
+    end
+  end
+  local arc_ok, arc = pcall(function()
+    return msg:arc_verify()
+  end)
+  if arc_ok and arc then
+    table.insert(results, arc)
+  end
+  local from = msg:from_header()
+  local from_domain = from and string.lower(from.domain or '') or ''
+  local verdict, policy = 'none', nil
+  if from_domain ~= '' then
+    policy = dmarc_policy(from_domain)
+    if policy then
+      verdict = 'fail'
+      if spf_pass and aligned(sender_domain, from_domain) then
+        verdict = 'pass'
+      end
+      for _, r in ipairs(results) do
+        if r.method == 'dkim' and r.result == 'pass'
+          and aligned((r.props or {})['header.d'], from_domain) then
+          verdict = 'pass'
+        end
+      end
+    end
+    table.insert(results, {
+      method = 'dmarc',
+      result = verdict,
+      props = { ['header.from'] = from_domain },
+    })
+  end
+  return results, verdict, policy, (arc_ok and arc and arc.result) or 'none'
+end
+
+local function arc_signer(arc)
+  local key = arc.filename
+  if arc.vault_mount then
+    key = { vault_mount = arc.vault_mount, vault_path = arc.vault_path }
+    if arc.vault_key then
+      key.vault_key = arc.vault_key
+    end
+  end
+  return kumo.dkim.rsa_sha256_signer {
+    domain = arc.domain,
+    selector = arc.selector,
+    headers = { 'From', 'To', 'Cc', 'Subject', 'Date', 'Message-ID', 'Reply-To',
+      'MIME-Version', 'Content-Type' },
+    key = key,
+  }
+end
+
+-- Forward to the first verified destination of the rule: SRS envelope
+-- sender, loop protection, ARC seal of this hop. The original headers and
+-- body are not modified, so the original DKIM signature stays valid.
+local function forward(msg, rule, data, results)
+  local hostname = INIT.hostname
+  local received = msg:get_all_named_header_values 'Received' or {}
+  if #received > (data.max_received or 25) then
+    kumo.reject(554, '5.4.6 mail loop detected: too many hops')
+  end
+  for _, value in ipairs(msg:get_all_named_header_values 'X-NS8-Forwarded' or {}) do
+    if string.lower(value) == string.lower(hostname) then
+      kumo.reject(554, '5.4.6 mail loop detected: already forwarded by this server')
+    end
+  end
+  local to = rule.to or {}
+  if #to == 0 then
+    reject_unverified()
+  end
+  msg:set_recipient(to[1])
+  local sender = msg:sender()
+  if not sender or not sender.domain or sender.domain == '' then
+    msg:set_sender(null_sender(data.srs_domain))
+  elseif string.lower(sender.domain) ~= data.srs_domain then
+    msg:set_sender(srs_encode(sender.user, sender.domain, data.srs_domain))
+  end
+  msg:prepend_header('X-NS8-Forwarded', hostname)
+  if data.arc then
+    -- After every header change: the seal covers the final headers
+    local ok, err = pcall(function()
+      msg:arc_seal(arc_signer(data.arc), hostname, results)
+    end)
+    if not ok then
+      kumo.log_error(string.format('ns8: ARC seal with %s failed: %s', data.arc.domain, err))
+    end
+  end
+end
+
+-- A message to a rule domain or to the SRS domain: apply the rule.
+-- Returns true when the message was handled here.
+local function inbound_message(msg, conn_meta)
+  local recipient = msg:recipient()
+  local domain = string.lower(recipient.domain or '')
+  local data = inbound_data()
+  if is_srs_domain(domain) then
+    -- A bounce of a forwarded message: back to the original sender
+    local original = srs_decode(recipient.user or '')
+    if not original then
+      kumo.reject(550, '5.1.1 unknown or expired return address')
+    end
+    msg:set_recipient(original)
+    local sender = msg:sender()
+    if not sender or not sender.domain or sender.domain == '' then
+      msg:set_sender(null_sender(data.srs_domain))
+    end
+    msg:set_meta('inbound_rule', 'srs')
+    return true
+  end
+  local rule, handled = find_inbound_rule(recipient.user, domain)
+  if not handled then
+    return false
+  end
+  if not rule or rule.action == 'reject' then
+    reject_unknown()
+  end
+  if rule.action == 'unverified' then
+    reject_unverified()
+  end
+  msg:set_meta('inbound_rule', rule.id)
+  if rule.tenant and rule.tenant ~= '' then
+    msg:set_meta('tenant', rule.tenant)
+  end
+  if rule.action == 'drop' then
+    -- The null queue discards the message
+    msg:set_meta('queue', 'null')
+    return true
+  end
+  local results, verdict, policy, arc_result = check_authentication(msg, conn_meta)
+  if verdict == 'fail' and policy == 'reject' and arc_result ~= 'pass'
+    and not is_trusted(msg) then
+    local from = msg:from_header()
+    kumo.reject(550, string.format(
+      '5.7.1 rejected by the DMARC policy of %s',
+      from and from.domain or 'the sender'
+    ))
+  end
+  msg:add_authentication_results(INIT.hostname, results)
+  if rule.action == 'forward' then
+    forward(msg, rule, data, results)
+  end
+  -- relay: the inbound route of the domain delivers it (queues.toml)
+  return true
+end
+
 -- Relaying: authenticated clients and trusted networks relay anywhere;
 -- anyone else can only send to the inbound domains
 kumo.on('get_listener_domain', function(domain, listener, conn_meta)
@@ -404,6 +793,23 @@ kumo.on('get_listener_domain', function(domain, listener, conn_meta)
         log_arf = true,
       }
     end
+  end
+  -- Domains with inbound rules: accepted from anyone, the recipient is
+  -- checked by smtp_server_rcpt_to
+  if is_rule_domain(lower) then
+    return kumo.make_listener_domain {
+      relay_to = true,
+    }
+  end
+  -- SRS domain: bounces to SRS addresses are accepted from anyone, and
+  -- forwarded messages (envelope sender rewritten to this domain) relay
+  -- from any client. smtp_server_mail_from refuses this domain as the
+  -- sender of a client, so only this policy produces such messages.
+  if is_srs_domain(lower) then
+    return kumo.make_listener_domain {
+      relay_to = true,
+      relay_from = { '0.0.0.0/0', '::/0' },
+    }
   end
   if is_trusted(conn_meta) then
     return kumo.make_listener_domain {
@@ -458,7 +864,10 @@ local function dkim_sign(msg)
   end
 end
 
-kumo.on('smtp_server_message_received', function(msg)
+kumo.on('smtp_server_message_received', function(msg, conn_meta)
+  if inbound_message(msg, conn_meta) then
+    return
+  end
   if is_trusted(msg) then
     import_tenant_campaign(msg)
     local authz = msg:get_meta 'authz_id'

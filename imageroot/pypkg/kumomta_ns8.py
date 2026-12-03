@@ -156,6 +156,25 @@ DEFAULTS = {
     "metrics_password_set": False,
     "webhook_signing_secret_set": False,
     "cluster_redis_password_set": False,
+    # Forwarding (docs/inbound-routing.md): domain of the rewritten (SRS)
+    # envelope senders, empty disables forwarding; sending domain whose
+    # DKIM key seals forwarded messages with ARC, empty for no seal; hop
+    # limit of a forwarded message (Received headers)
+    "srs_domain": "",
+    "forward_arc_domain": "",
+    "forward_max_received": 25,
+}
+
+# Settings managed by their own actions (and later the HTTPS API), never by
+# configure-module: a page saving other settings, a restore or a clone
+# leaves them as they are
+MANAGED_DEFAULTS = {
+    # [{id, domain, match, local_part, action, destinations, enabled,
+    #   expires_at, label, owner, tenant, created}]
+    "inbound_rules": [],
+    # [{id, address, status, owner, created, verified_at, token_sha256,
+    #   token_expires}]: the token hash never leaves settings.json
+    "forward_destinations": [],
 }
 
 # configure-module fields that are secrets: written to state/secrets or
@@ -210,6 +229,7 @@ def log(message):
 
 def load_settings():
     settings = copy.deepcopy(DEFAULTS)
+    settings.update(copy.deepcopy(MANAGED_DEFAULTS))
     try:
         with open(SETTINGS_FILE) as fp:
             settings.update(json.load(fp))
@@ -1103,6 +1123,419 @@ def remove_domain(settings, domain, owner=None):
     return dom
 
 
+# --------------------------------------------------------------------------
+# Inbound address rules, forwarding destinations, SRS
+# (docs/inbound-routing.md)
+# --------------------------------------------------------------------------
+
+RULE_MATCHES = ["exact", "prefix", "suffix", "catch_all"]
+RULE_ACTIONS = ["forward", "relay", "reject", "drop"]
+DESTINATION_STATUSES = ["pending", "verified"]
+MAX_RULE_DESTINATIONS = 1       # one forwarding destination per rule for now
+DESTINATION_TOKEN_TTL = 24 * 3600
+SRS_KEY = "srs_key"             # under state/secrets, 0600
+SRS_MAX_AGE_DAYS = 21           # how long a rewritten sender accepts bounces
+SRS_HASH_LENGTH = 6             # base32 characters of the HMAC
+SRS_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+# Local parts of RFC 5321 dot-atoms (no quoted strings), lowercased
+LOCAL_PART_RE = re.compile(r"^[a-z0-9!#$%&'*+/=?^_`{|}~.-]{1,64}$")
+EMAIL_RE = re.compile(r"^[A-Za-z0-9!#$%&'*+/=?^_`{|}~.-]{1,64}@([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+
+
+class InboundError(Exception):
+    """An inbound rule or destination request the caller can fix"""
+
+    def __init__(self, code, field, value=""):
+        super().__init__(code)
+        self.code = code
+        self.field = field
+        self.value = value
+
+
+def parse_utc(value):
+    """Epoch seconds of an ISO 8601 date-time ("2026-12-31T23:59:59Z"), or
+    None for an empty value. Raises ValueError"""
+    if not value:
+        return None
+    parsed = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+    return int(parsed.timestamp())
+
+
+def find_rule(settings, rule_id):
+    return next((r for r in settings["inbound_rules"] if r["id"] == rule_id), None)
+
+
+def find_destination(settings, dest_id):
+    return next((d for d in settings["forward_destinations"] if d["id"] == dest_id), None)
+
+
+def inbound_rule_domains(settings):
+    return sorted({r["domain"] for r in settings["inbound_rules"]})
+
+
+def reserved_inbound_domains(settings):
+    """Domains a rule cannot use: the SRS and bounce domains of this MTA"""
+    reserved = set()
+    for key in ("srs_domain", "bounce_domain"):
+        if settings.get(key):
+            reserved.add(settings[key])
+    if settings.get("bounce_domain"):
+        reserved |= {f"{RETURN_PATH_PREFIX}.{d['domain']}" for d in settings["domains"]}
+    return reserved
+
+
+def normalize_rule(settings, data, current=None):
+    """Validated rule from the request data, merged over the current rule
+    when updating. Raises InboundError"""
+    rule = dict(current or {"id": "", "domain": "", "match": "exact", "local_part": "", "action": "forward",
+                            "destinations": [], "enabled": True, "expires_at": "", "label": "",
+                            "owner": "", "tenant": "", "created": ""})
+    for key in ("domain", "match", "local_part", "action", "destinations", "enabled", "expires_at",
+                "label", "owner", "tenant"):
+        if key in data:
+            rule[key] = data[key]
+    rule["domain"] = str(rule["domain"] or "").lower().rstrip(".")
+    rule["local_part"] = str(rule["local_part"] or "").lower()
+    rule["label"] = str(rule["label"] or "")
+    rule["tenant"] = str(rule["tenant"] or "")
+    rule["owner"] = str(rule["owner"] or "")
+    rule["expires_at"] = str(rule["expires_at"] or "")
+    rule["enabled"] = bool(rule["enabled"])
+    rule["destinations"] = [str(d) for d in (rule["destinations"] or [])]
+
+    if not DOMAIN_RE.match(rule["domain"]) or rule["domain"].startswith("*."):
+        raise InboundError("invalid_domain", "domain", rule["domain"])
+    if rule["domain"] in reserved_inbound_domains(settings):
+        raise InboundError("reserved_domain", "domain", rule["domain"])
+    if rule["match"] not in RULE_MATCHES:
+        raise InboundError("invalid_match", "match", rule["match"])
+    if rule["match"] == "catch_all":
+        rule["local_part"] = ""
+    elif not LOCAL_PART_RE.match(rule["local_part"]):
+        raise InboundError("invalid_local_part", "local_part", rule["local_part"])
+    if rule["action"] not in RULE_ACTIONS:
+        raise InboundError("invalid_action", "action", rule["action"])
+    if len(rule["label"]) > 128:
+        raise InboundError("invalid_label", "label", rule["label"])
+    if not TENANT_RE.match(rule["tenant"]):
+        raise InboundError("invalid_tenant", "tenant", rule["tenant"])
+    if rule["owner"] and rule["owner"] not in [i["name"] for i in settings["integrations"]]:
+        raise InboundError("integration_not_found", "owner", rule["owner"])
+    try:
+        parse_utc(rule["expires_at"])
+    except ValueError:
+        raise InboundError("invalid_expires_at", "expires_at", rule["expires_at"]) from None
+
+    if rule["action"] == "forward":
+        if not settings.get("srs_domain"):
+            raise InboundError("srs_domain_required", "action", rule["action"])
+        if not rule["destinations"] or len(rule["destinations"]) > MAX_RULE_DESTINATIONS:
+            raise InboundError("invalid_destinations", "destinations", ",".join(rule["destinations"]))
+        for dest_id in rule["destinations"]:
+            dest = find_destination(settings, dest_id)
+            if not dest or (dest.get("owner") or "") != rule["owner"]:
+                raise InboundError("destination_not_found", "destinations", dest_id)
+    else:
+        rule["destinations"] = []
+    if rule["action"] == "relay" and rule["domain"] not in [r["domain"] for r in settings["inbound_routes"]]:
+        raise InboundError("inbound_route_required", "action", rule["domain"])
+
+    for other in settings["inbound_rules"]:
+        if other["id"] != rule["id"] and (other["domain"], other["match"], other["local_part"]) == \
+                (rule["domain"], rule["match"], rule["local_part"]):
+            raise InboundError("rule_exists", "local_part", rule["local_part"])
+    return rule
+
+
+def add_rule(settings, data):
+    """Add an inbound rule. The caller holds settings_lock() and saves the
+    settings. Raises InboundError"""
+    rule = normalize_rule(settings, data)
+    rule["id"] = "r" + secrets.token_hex(6)
+    rule["created"] = utcnow()
+    settings["inbound_rules"] = settings["inbound_rules"] + [rule]
+    return rule
+
+
+def update_rule(settings, rule_id, data, owner=None):
+    current = find_rule(settings, rule_id)
+    if not current or (owner is not None and (current.get("owner") or "") != owner):
+        raise InboundError("rule_not_found", "id", rule_id)
+    data = {k: v for k, v in data.items() if k != "owner"}   # ownership never moves
+    rule = normalize_rule(settings, data, current)
+    settings["inbound_rules"] = [rule if r["id"] == rule_id else r for r in settings["inbound_rules"]]
+    return rule
+
+
+def remove_rule(settings, rule_id, owner=None):
+    rule = find_rule(settings, rule_id)
+    if not rule or (owner is not None and (rule.get("owner") or "") != owner):
+        raise InboundError("rule_not_found", "id", rule_id)
+    settings["inbound_rules"] = [r for r in settings["inbound_rules"] if r["id"] != rule_id]
+    return rule
+
+
+def rule_address(rule):
+    if rule["match"] == "exact":
+        return f"{rule['local_part']}@{rule['domain']}"
+    if rule["match"] == "prefix":
+        return f"{rule['local_part']}*@{rule['domain']}"
+    if rule["match"] == "suffix":
+        return f"*{rule['local_part']}@{rule['domain']}"
+    return f"*@{rule['domain']}"
+
+
+def rule_state(settings, rule, now=None):
+    """active, disabled, expired or unverified (a forward rule whose
+    destinations are not verified yet)"""
+    now = time.time() if now is None else now
+    if not rule.get("enabled", True):
+        return "disabled"
+    expires = parse_utc(rule.get("expires_at") or "")
+    if expires is not None and expires <= now:
+        return "expired"
+    if rule["action"] == "forward":
+        dests = [find_destination(settings, d) for d in rule["destinations"]]
+        if not any(d and d.get("status") == "verified" for d in dests):
+            return "unverified"
+    return "active"
+
+
+def rule_view(settings, rule):
+    """Public view of a rule: the destinations with their address and status"""
+    view = {k: rule.get(k) for k in ("id", "domain", "match", "local_part", "action", "enabled",
+                                     "expires_at", "label", "owner", "tenant", "created")}
+    view["address"] = rule_address(rule)
+    view["state"] = rule_state(settings, rule)
+    view["destinations"] = []
+    for dest_id in rule.get("destinations") or []:
+        dest = find_destination(settings, dest_id)
+        view["destinations"].append({"id": dest_id, "address": dest["address"] if dest else "",
+                                     "status": dest["status"] if dest else "missing"})
+    return view
+
+
+def destination_view(settings, dest):
+    """Public view of a destination: never the token hash"""
+    view = {k: dest.get(k) or "" for k in ("id", "address", "status", "owner", "created", "verified_at")}
+    view["rules"] = [r["id"] for r in settings["inbound_rules"] if dest["id"] in (r.get("destinations") or [])]
+    return view
+
+
+def add_destination(settings, address, owner=""):
+    """Add a pending destination. Returns (destination, token): the token
+    goes in the confirmation link and is stored only as a hash. The caller
+    holds settings_lock() and saves the settings. Raises InboundError"""
+    address = str(address or "").strip()
+    local, _, domain = address.rpartition("@")
+    address = f"{local}@{domain.lower()}"
+    if not EMAIL_RE.match(address):
+        raise InboundError("invalid_address", "address", address)
+    if domain.lower() in inbound_rule_domains(settings) or domain.lower() in reserved_inbound_domains(settings):
+        # Forwarding to an address this MTA handles itself would loop
+        raise InboundError("local_destination", "address", address)
+    if owner and owner not in [i["name"] for i in settings["integrations"]]:
+        raise InboundError("integration_not_found", "owner", owner)
+    if any(d["address"].lower() == address.lower() and (d.get("owner") or "") == owner
+           for d in settings["forward_destinations"]):
+        raise InboundError("destination_exists", "address", address)
+    dest = {"id": "d" + secrets.token_hex(6), "address": address, "status": "pending", "owner": owner,
+            "created": utcnow(), "verified_at": ""}
+    token = issue_destination_token(dest)
+    settings["forward_destinations"] = settings["forward_destinations"] + [dest]
+    return dest, token
+
+
+def issue_destination_token(dest):
+    token = secrets.token_urlsafe(32)
+    dest["token_sha256"] = hashlib.sha256(token.encode()).hexdigest()
+    dest["token_expires"] = int(time.time()) + DESTINATION_TOKEN_TTL
+    return token
+
+
+def confirm_destination(settings, dest_id=None, token=None, owner=None):
+    """Mark a destination verified, by id (administrator) or by the token of
+    its confirmation link. Raises InboundError"""
+    if token is not None:
+        digest = hashlib.sha256(str(token).encode()).hexdigest()
+        dest = next((d for d in settings["forward_destinations"]
+                     if d.get("token_sha256") and hmac.compare_digest(d["token_sha256"], digest)), None)
+        if not dest or int(dest.get("token_expires") or 0) < time.time():
+            raise InboundError("invalid_token", "token")
+    else:
+        dest = find_destination(settings, dest_id)
+        if not dest or (owner is not None and (dest.get("owner") or "") != owner):
+            raise InboundError("destination_not_found", "id", dest_id or "")
+    dest["status"] = "verified"
+    dest["verified_at"] = dest.get("verified_at") or utcnow()
+    dest.pop("token_sha256", None)
+    dest.pop("token_expires", None)
+    return dest
+
+
+def remove_destination(settings, dest_id, owner=None):
+    dest = find_destination(settings, dest_id)
+    if not dest or (owner is not None and (dest.get("owner") or "") != owner):
+        raise InboundError("destination_not_found", "id", dest_id)
+    users = [r["id"] for r in settings["inbound_rules"] if dest_id in (r.get("destinations") or [])]
+    if users:
+        raise InboundError("destination_in_use", "id", ",".join(users))
+    settings["forward_destinations"] = [d for d in settings["forward_destinations"] if d["id"] != dest_id]
+    return dest
+
+
+def confirmation_url(settings, token):
+    """Link of the confirmation message, on the HTTPS API host name; empty
+    without api_host (the administrator confirms the destination)"""
+    if not settings.get("api_host"):
+        return ""
+    return f"https://{settings['api_host']}/api/v1/confirm-destination/{token}"
+
+
+def confirmation_message(settings, dest, url):
+    """Content of the confirmation message, for the KumoMTA injection API"""
+    sender = f"postmaster@{settings['srs_domain'] or settings['hostname']}"
+    text = (
+        f"Hello,\n\n"
+        f"Mail sent to addresses of {settings['hostname']} is about to be forwarded to\n"
+        f"{dest['address']}.\n\n"
+        f"If you expect this, confirm the address by opening this link within 24 hours:\n\n"
+        f"{url}\n\n"
+        f"If you did not ask for it, ignore this message: nothing will be forwarded\n"
+        f"to you.\n"
+    )
+    return {
+        "envelope_sender": sender,
+        "content": {
+            "from": {"email": sender, "name": "Mail forwarding"},
+            "subject": "Confirm the forwarding of mail to this address",
+            "text_body": text,
+            "headers": {"Auto-Submitted": "auto-generated"},
+        },
+        "recipients": [{"email": dest["address"]}],
+    }
+
+
+def send_confirmation(settings, dest, token):
+    """Send the confirmation message through kumod. Returns True if sent,
+    False without api_host (no link to send)"""
+    url = confirmation_url(settings, token)
+    if not url:
+        return False
+    api_request("/api/inject/v1", method="POST", body=confirmation_message(settings, dest, url))
+    return True
+
+
+def ensure_srs_key():
+    """The SRS secret (0600), generated once; returned"""
+    key = read_secret(SRS_KEY)
+    if not key:
+        key = genpw(48)
+        write_secret(SRS_KEY, key)
+    return key
+
+
+def srs_day(now=None):
+    return int((time.time() if now is None else now) // 86400) % 1024
+
+
+def srs_timestamp(day):
+    return SRS_ALPHABET[(day // 32) % 32] + SRS_ALPHABET[day % 32]
+
+
+def srs_hash(key, timestamp, domain, local):
+    """First SRS_HASH_LENGTH base32 characters of HMAC-SHA256 over the
+    lowercased timestamp, domain and local part. The policy computes the
+    same value with kumo.digest.hmac_sha256."""
+    data = (timestamp + domain + local).lower().encode()
+    mac = hmac.new(key.encode(), data, hashlib.sha256).digest()
+    return base64.b32encode(mac).decode()[:SRS_HASH_LENGTH]
+
+
+def srs_encode(key, address, srs_domain, now=None):
+    """SRS0=<hash>=<timestamp>=<domain>=<local>@<srs_domain>"""
+    local, _, domain = address.rpartition("@")
+    timestamp = srs_timestamp(srs_day(now))
+    return f"SRS0={srs_hash(key, timestamp, domain, local)}={timestamp}={domain}={local}@{srs_domain}"
+
+
+def srs_decode(key, local_part, now=None):
+    """Original address of an SRS0 local part, or None if it is not one of
+    ours, its hash is wrong or it is older than SRS_MAX_AGE_DAYS"""
+    parts = local_part.split("=", 4)
+    if len(parts) != 5 or parts[0].upper() != "SRS0":
+        return None
+    _, mac, timestamp, domain, local = parts
+    timestamp = timestamp.upper()
+    if len(timestamp) != 2 or any(c not in SRS_ALPHABET for c in timestamp):
+        return None
+    if not hmac.compare_digest(mac.upper(), srs_hash(key, timestamp, domain, local)):
+        return None
+    day = SRS_ALPHABET.index(timestamp[0]) * 32 + SRS_ALPHABET.index(timestamp[1])
+    if (srs_day(now) - day) % 1024 > SRS_MAX_AGE_DAYS:
+        return None
+    return f"{local}@{domain}"
+
+
+def inbound_policy_data(settings, now=None):
+    """Content of inbound_rules.toml: the active rules by domain and match
+    type, with their forwarding addresses. Disabled and expired rules are
+    left out, so their addresses answer 550; an expiry still in the future
+    is checked by the policy, which compares it with the current time.
+    Forward rules without a verified destination are rendered as
+    "unverified": the policy answers 450, so senders retry while the
+    destination is confirmed."""
+    now = time.time() if now is None else now
+    domains = {}
+    for rule in settings["inbound_rules"]:
+        # The domain stays listed even when all its rules are inactive:
+        # the policy still owns it and answers 550 instead of relaying
+        dom = domains.setdefault(rule["domain"], {"exact": {}, "prefix": [], "suffix": []})
+        state = rule_state(settings, rule, now)
+        if state in ("disabled", "expired"):
+            continue
+        entry = {"id": rule["id"], "action": rule["action"], "tenant": rule.get("tenant") or ""}
+        if rule["action"] == "forward":
+            if state == "unverified":
+                entry["action"] = "unverified"
+            entry["to"] = [d["address"] for d in (find_destination(settings, i) for i in rule["destinations"])
+                           if d and d.get("status") == "verified"]
+        expires = parse_utc(rule.get("expires_at") or "")
+        if expires is not None:
+            entry["expires"] = expires
+        if rule["match"] == "exact":
+            dom["exact"][rule["local_part"]] = entry
+        elif rule["match"] == "catch_all":
+            dom["catch_all"] = entry
+        else:
+            dom[rule["match"]].append(dict(entry, value=rule["local_part"]))
+    for dom in domains.values():
+        # Longest prefix or suffix first
+        for key in ("prefix", "suffix"):
+            dom[key].sort(key=lambda e: -len(e["value"]))
+    data = {
+        "srs_domain": settings.get("srs_domain") or "",
+        "max_received": int(settings.get("forward_max_received") or 25),
+        "domain": domains,
+    }
+    arc_domain = settings.get("forward_arc_domain") or ""
+    dom = find_domain(settings, arc_domain) if arc_domain else None
+    if dom:
+        arc = {"domain": dom["domain"], "selector": dom["selector"]}
+        view = vault_view(settings)
+        if view:
+            arc["vault_mount"] = view["mount"]
+            arc["vault_path"] = dkim_vault_path(settings, dom["domain"], dom["selector"], target=view)
+            if view["key"]:
+                arc["vault_key"] = view["key"]
+        else:
+            arc["filename"] = f"{C_DKIM}/{dom['domain']}/{dom['selector']}.key"
+        data["arc"] = arc
+    return data
+
+
 def dns_txt(name, timeout=5.0):
     """(list of TXT strings, error): error is None, "nxdomain" or a message"""
     import dns.exception
@@ -1978,6 +2411,8 @@ def render(settings, template_path=None):
         "smarthost_password": keysource(settings, "smarthost", "smarthost_password"),
         "webhook_token": keysource(settings, "webhook", "webhook_token"),
         "webhook_signing_secret": keysource(settings, "webhook_signing", "webhook_signing_secret"),
+        # HMAC key of the SRS addresses (forwarding), a local 0600 file
+        "srs_key": f"{C_SECRETS}/{SRS_KEY}",
     }
     if "redis" in init:
         # Password of the throttle store: a local 0600 file; for a manual
@@ -2120,6 +2555,11 @@ def render(settings, template_path=None):
         "bounce_domain": settings["bounce_domain"],
         "return_path_domains": [f"{RETURN_PATH_PREFIX}.{d}" for d in managed] if settings["bounce_domain"] else [],
     }, header=head + "\nPolicy of the integration credentials (HTTP injection, SMTP), bounce and feedback domains.")
+
+    # Inbound address rules, forwarding destinations and SRS
+    files["inbound_rules.toml"] = toml_dumps(inbound_policy_data(settings), header=head + (
+        "\nInbound address rules by domain (docs/inbound-routing.md): exact local parts, prefixes and"
+        "\nsuffixes (longest first), catch-all; forwarding addresses, SRS domain, ARC sealing key."))
     return files
 
 
@@ -2127,6 +2567,9 @@ def write_config(settings, template_path=None, stamp=True):
     """Write the policy directory. Return (changed, restart_required).
     stamp=False leaves the restart stamp to configure-module"""
     os.makedirs(CONFIG_DIR, exist_ok=True)
+    if settings.get("srs_domain"):
+        # Before the policy refers to it: kumod reads it for each SRS address
+        ensure_srs_key()
     files = render(settings, template_path)
     changed = False
     for name, content in files.items():

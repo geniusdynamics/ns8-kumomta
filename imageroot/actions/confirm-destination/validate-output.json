@@ -1,0 +1,41 @@
+{
+    "type": "object",
+    "required": [
+        "id",
+        "address",
+        "status"
+    ],
+    "properties": {
+        "id": {
+            "type": "string"
+        },
+        "address": {
+            "type": "string"
+        },
+        "status": {
+            "type": "string",
+            "enum": [
+                "pending",
+                "verified"
+            ]
+        },
+        "owner": {
+            "type": "string"
+        },
+        "created": {
+            "type": "string"
+        },
+        "verified_at": {
+            "type": "string"
+        },
+        "rules": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Forwarding destination",
+    "$id": "http://nethserver.org/json-schema/task/output/kumomta/confirm-destination"
+}

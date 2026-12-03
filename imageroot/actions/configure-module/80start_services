@@ -12,6 +12,10 @@ exec 1>&2
 
 systemctl --user enable kumomta.service kumomta-api.service kumomta-logs-cleanup.timer
 systemctl --user start kumomta-logs-cleanup.timer
+# DNS records of the sending domains through ns8-dnshelper (dns_publish):
+# the timer runs always, the script does nothing with dns_publish off
+systemctl --user enable --now dns-records.timer
+systemctl --user start --no-block dns-records.service || :
 # Domain management API of the integrations (loopback, behind Traefik): it
 # reads the settings at each request, a restart is never needed here
 systemctl --user start kumomta-api.service

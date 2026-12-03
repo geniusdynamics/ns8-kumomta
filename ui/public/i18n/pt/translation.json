@@ -53,5 +53,19 @@
     },
     "task": {
         "cannot_create_task": "Não é possível criar a tarefa {action}"
+    },
+    "forwarding": {
+        "dns_publish": "Publish the DNS records of the sending domains through dnshelper",
+        "dns_publish_on": "Enabled",
+        "dns_publish_off": "Disabled",
+        "dns_publish_helper": "ns8-dnshelper writes the records the Domains page shows, in the zones it manages where its Access page lets this module write (preset Mail server). DKIM keys are replaced when they change; SPF, DMARC, TLS-RPT and the return path are only added when the name has none. The report authorization record of another domain is written by ns8-parsedmarc."
+    },
+    "domains": {
+        "dns_published": "DNS: published",
+        "dns_in_sync": "DNS: in sync",
+        "dns_unmanaged": "DNS: not managed by dnshelper",
+        "dns_not_permitted": "DNS: dnshelper access rule missing",
+        "dns_error": "DNS: error",
+        "dns_dry_run": "DNS: preview"
     }
 }

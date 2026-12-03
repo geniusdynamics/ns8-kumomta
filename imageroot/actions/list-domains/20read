@@ -20,4 +20,7 @@ except ValueError:
 settings = kumo.load_settings()
 domains = [kumo.domain_view(settings, d) for d in settings["domains"]
            if "owner" not in request or (d.get("owner") or "") == request["owner"]]
-json.dump({"domains": domains, "require_verified_domains": bool(settings["require_verified_domains"])}, fp=sys.stdout)
+# What ns8-dnshelper did with the records (bin/publish-dns-records)
+kumo.attach_dns_state(domains)
+json.dump({"domains": domains, "require_verified_domains": bool(settings["require_verified_domains"]),
+           "dns_publish": bool(settings.get("dns_publish"))}, fp=sys.stdout)

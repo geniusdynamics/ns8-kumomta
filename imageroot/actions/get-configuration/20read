@@ -20,7 +20,7 @@ settings = kumo.load_settings()
 config = {k: settings[k] for k in kumo.DEFAULTS if not k.endswith("_set")}
 
 config["smtp_users"] = [{"username": name} for name in sorted(kumo.read_smtp_users())]
-domains = [kumo.domain_view(settings, dom) for dom in settings["domains"]]
+domains = kumo.attach_dns_state([kumo.domain_view(settings, dom) for dom in settings["domains"]])
 config["domains"] = domains
 
 config["smarthost_password_set"] = bool(settings["smarthost_password_set"])

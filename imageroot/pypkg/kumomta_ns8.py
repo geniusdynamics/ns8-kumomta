@@ -187,6 +187,9 @@ DEFAULTS = {
     "dmarc_reports_address": "",
     "tls_reports_address": "",
     "parsedmarc_module": "",
+    # Write the DNS records of the sending domains through ns8-dnshelper
+    # (bin/publish-dns-records, dns-records.timer)
+    "dns_publish": False,
 }
 
 # Settings managed by their own actions (and later the HTTPS API), never by
@@ -1199,6 +1202,20 @@ def domain_view(settings, dom):
         "dkim_record": dkim_record(dom["domain"], dom["selector"]),
         "records": domain_records(settings, dom),
     }
+
+
+def attach_dns_state(views, path="dns-records.json"):
+    """Add to the domain views what ns8-dnshelper did with their records
+    (bin/publish-dns-records): view["dns"] = {zone, status, detail, records}"""
+    try:
+        with open(path) as fp:
+            published = json.load(fp).get("domains") or {}
+    except (OSError, ValueError, AttributeError):
+        published = {}
+    for view in views:
+        if view["domain"] in published:
+            view["dns"] = published[view["domain"]]
+    return views
 
 
 def add_domain(settings, domain, selector="", owner="", tenant="", pem=None):

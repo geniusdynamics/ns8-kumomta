@@ -426,6 +426,22 @@ Check if the domain validation is pending without public DNS
     ${code}  ${reply} =    API call    GET    /api/v1/domains/${TEST_DOMAIN}    ${INT_USER}    ${INT_PASS}
     Should Be Equal    ${code}    404
 
+Check if the DNS records of the sending domains can be published through dnshelper
+    ${output} =    Action fails    publish-dns-records    {}
+    Should Contain    ${output}    dns_publish_disabled
+    # Without dnshelper in the test cluster: the preview reports it
+    ${result} =    Run action    publish-dns-records    {"dry_run":true}
+    ${statuses} =    Evaluate    {d: v['detail'] for d, v in $result['domains'].items()}
+    Should Be Equal    ${statuses}[${API_DOMAIN}]    dnshelper_missing
+    Run action    configure-module    {"dns_publish":true}
+    ${output}  ${rc} =    Execute Command    runagent -m ${module_id} publish-dns-records --print    return_rc=True
+    Should Be Equal As Integers    ${rc}  0    ${output}
+    ${result} =    Run action    list-domains
+    Should Be True    ${result}[dns_publish]
+    ${views} =    Evaluate    {d['domain']: d for d in $result['domains']}
+    Should Be Equal    ${views}[${API_DOMAIN}][dns][detail]    dnshelper_missing
+    Run action    configure-module    {"dns_publish":false}
+
 Check if an unverified domain cannot send
     ${result} =    Inject    inject-unverified@example.net
     Should Be Equal As Integers    ${result}[fail_count]    1

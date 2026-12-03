@@ -1,0 +1,33 @@
+#!/usr/bin/env python3
+
+#
+# Copyright (C) 2026 Genius Dynamics
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+# Write the DNS records of the sending domains through ns8-dnshelper now
+# (dns_publish must be on), or, with dry_run, only report what dnshelper
+# would change.
+
+import json
+import os
+import subprocess
+import sys
+import agent
+import kumomta_ns8 as kumo
+
+data = json.load(sys.stdin)
+dry_run = bool(data.get("dry_run"))
+if not kumo.load_settings().get("dns_publish") and not dry_run:
+    agent.set_status("validation-failed")
+    json.dump([{"field": "dry_run", "parameter": "dry_run", "value": False, "error": "dns_publish_disabled"}],
+              fp=sys.stdout)
+    sys.exit(3)
+args = [os.path.join(os.environ["AGENT_INSTALL_DIR"], "bin", "publish-dns-records"), "--force", "--print"]
+if dry_run:
+    args.append("--dry-run")
+proc = subprocess.run(args, capture_output=True, text=True)
+sys.stderr.write(proc.stderr)
+agent.assert_exp(proc.returncode == 0, "publish-dns-records failed")
+state = json.loads(proc.stdout or "{}")
+json.dump({"dry_run": dry_run, "domains": state.get("dns_preview" if dry_run else "domains") or {}}, fp=sys.stdout)

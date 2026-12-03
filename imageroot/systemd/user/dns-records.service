@@ -1,0 +1,16 @@
+#
+# Copyright (C) 2026 Genius Dynamics
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+# DNS records of the sending domains through ns8-dnshelper, see
+# bin/publish-dns-records
+
+[Unit]
+Description=KumoMTA DNS records of the sending domains
+
+[Service]
+Type=oneshot
+WorkingDirectory=%E/state
+ExecStart=/usr/local/bin/runagent publish-dns-records
+SyslogIdentifier=dns-records

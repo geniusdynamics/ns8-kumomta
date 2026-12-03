@@ -192,6 +192,7 @@ secrets.
 | `list-domains` | reader | `{"owner": "platform1"}` optional | `{"domains": [...]}` |
 | `add-domain` | admin | `{"domain", "selector", "owner", "tenant", "dkim_private_key"}` | the domain object |
 | `validate-domain` | admin | `{"domain"}`, or `{}` for all | `{"domains": [...]}` |
+| `publish-dns-records` | admin | `{"dry_run": true}` optional | `{"dry_run", "domains": {domain: {"zone", "status", "detail", "records"}}}`: the records written (or, with `dry_run`, to be written) through ns8-dnshelper; needs `dns_publish` unless `dry_run` ([dns-automation.md](dns-automation.md)) |
 | `remove-domain` | admin | `{"domain"}` | `{"domain", "removed": true}` |
 | `generate-dkim-key` | admin | `{"domain", "rotate", "source", "private_key", "peer"}` | `{"domain", "selector", "key_location", "dkim_record"}` |
 | `list-openbao-only-secrets` | reader | | see [openbao.md](openbao.md) |

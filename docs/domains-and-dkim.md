@@ -119,3 +119,17 @@ publishing the new record.
 
 For clustered instances, coordinate the switch to a new selector and retain
 the old DNS record for queued messages. [Cluster DKIM setup](cluster.md#dkim-keys-in-a-cluster)
+
+## Publishing the records automatically
+
+With `dns_publish` on (Forwarding page, *Publish the DNS records*), the
+records above are written at the DNS host through
+[ns8-dnshelper](https://github.com/danb35/ns8-dnshelper) every time they
+change (a new domain, a new DKIM selector), and checked again daily: the
+DKIM key is replaced, SPF, DMARC, TLS-RPT and the return path are only
+added when the name has none. Each domain on the Domains page shows the
+result (*DNS: in sync*, *not managed by dnshelper*, *access rule missing*).
+`publish-dns-records` publishes now, or previews with `{"dry_run": true}`;
+`list-domains` returns the state of every record in `dns`. Setup and access
+rules: [dns-automation.md](dns-automation.md).
+

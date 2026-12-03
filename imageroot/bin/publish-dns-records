@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+
+#
+# Copyright (C) 2026 Genius Dynamics
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+"""DNS records of the sending domains, through ns8-dnshelper.
+
+With dns_publish on, writes the records list-domains shows for each sending
+domain (pypkg/maildns.py): the DKIM key is replaced when it changes (key
+rotation, a new selector); SPF, DMARC, TLS-RPT and the return path CNAME
+are only added when the name has none, so records written by hand stay.
+The report authorization record of a report domain in another zone is left
+to ns8-parsedmarc (its dns_publish) or to the administrator.
+
+Run by dns-records.timer (every 15 minutes: only when the records changed,
+and once a day) and by the publish-dns-records action. State:
+state/dns-records.json, read by list-domains.
+
+Options: --force (publish even when nothing changed), --dry-run (report
+what dnshelper would change, write nothing), --print (state as JSON on
+stdout).
+"""
+
+import fcntl
+import json
+import os
+import sys
+import time
+
+import agent
+import agent.tasks
+import kumomta_ns8 as kumo
+import maildns
+
+STATE_FILE = "dns-records.json"
+POLICY = {"dkim": "replace"}
+
+
+def records_of(settings):
+    domains = []
+    for dom in settings["domains"]:
+        records = []
+        for rec in kumo.domain_records(settings, dom):
+            if rec["check"] == "dmarc_report_auth":
+                continue  # in the zone of the report domain: ns8-parsedmarc writes it
+            records.append(maildns.record(rec["check"], rec["type"], rec["name"], rec["value"].rstrip("."),
+                                          rec.get("purpose", ""), rec.get("required", False),
+                                          POLICY.get(rec["check"], "create")))
+        domains.append({"domain": dom["domain"], "tenant": dom.get("tenant") or "", "records": records})
+    return domains
+
+
+def main():
+    os.chdir(os.environ["AGENT_STATE_DIR"])
+    lock = open(".dns-records.lock", "w")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    settings = kumo.load_settings()
+    force, dry_run = "--force" in sys.argv, "--dry-run" in sys.argv
+    state = maildns.read_state(STATE_FILE)
+    if not settings.get("dns_publish") and not dry_run:
+        if state:
+            maildns.write_state({}, STATE_FILE)
+        if "--print" in sys.argv:
+            json.dump({}, sys.stdout)
+        return 0
+    domains = records_of(settings)
+    digest = maildns.records_digest(domains)
+    now = time.time()
+    due = force or dry_run or state.get("records_digest") != digest \
+        or now - state.get("time", 0) >= maildns.REPUBLISH_SECONDS
+    if not due:
+        if "--print" in sys.argv:
+            json.dump(state, sys.stdout)
+        return 0
+    helper_id = maildns.dnshelper_instance(agent.redis_connect(use_replica=True))
+    if not helper_id:
+        report = {d["domain"]: {"zone": "", "status": "error", "detail": "dnshelper_missing", "records": []}
+                  for d in domains}
+    else:
+        report = maildns.publish(maildns.DnsHelper(helper_id, agent.tasks.run), domains, dry_run=dry_run,
+                                 label=f"{os.environ.get('MODULE_ID', 'kumomta')} sending domains")
+    if dry_run:
+        if "--print" in sys.argv:
+            json.dump({"dns_preview": report}, sys.stdout)
+        return 0
+    new = {"time": int(now), "records_digest": digest, "domains": report}
+    maildns.write_state(new, STATE_FILE)
+    for domain, info in sorted(report.items()):
+        if info["status"] in ("error", "not_permitted"):
+            print(agent.SD_WARNING + f"publish-dns-records: {domain}: {info['status']} {info['detail']}",
+                  file=sys.stderr)
+    if "--print" in sys.argv:
+        json.dump(new, sys.stdout)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

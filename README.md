@@ -47,6 +47,10 @@ traffic and review the [sending platform responsibilities](docs/platform-respons
   platform: SMTP or HTTP injection, credentials, tenants and campaigns
 - [docs/domains-and-dkim.md](docs/domains-and-dkim.md): sending domains,
   DKIM, DNS records, validation and status
+- [docs/dns-automation.md](docs/dns-automation.md): DNS records written at
+  the DNS host through ns8-dnshelper by this module and the rest of the mail
+  stack (mailcow, Carbonio, Postal, parsedmarc), ns8-dnsapi for a client
+  portal, ACME DNS-01
 - [docs/webhooks.md](docs/webhooks.md): event types, payload, signature
 - [docs/api.md](docs/api.md): reference of the HTTPS API and the actions,
   with curl examples

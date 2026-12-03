@@ -224,6 +224,23 @@
                 :showCloseButton="false"
                 class="maxwidth"
               />
+              <cv-toggle
+                value="dnsPublish"
+                :label="$t('forwarding.dns_publish')"
+                v-model="dns_publish"
+                :disabled="busy"
+                class="mg-bottom"
+              >
+                <template slot="text-left">{{
+                  $t("forwarding.dns_publish_off")
+                }}</template>
+                <template slot="text-right">{{
+                  $t("forwarding.dns_publish_on")
+                }}</template>
+              </cv-toggle>
+              <p class="mg-bottom maxwidth">
+                {{ $t("forwarding.dns_publish_helper") }}
+              </p>
             </template>
             <NsInlineNotification
               v-if="error.configureModule"
@@ -301,6 +318,7 @@ export default {
       inbound_max_attachment_mb: 10,
       dmarc_reports_address: "",
       tls_reports_address: "",
+      dns_publish: false,
       parsedmarc_module: "",
       loading: {
         getConfiguration: false,
@@ -383,6 +401,7 @@ export default {
         this.inbound_max_attachment_mb = c.inbound_max_attachment_mb || 10;
         this.dmarc_reports_address = c.dmarc_reports_address || "";
         this.tls_reports_address = c.tls_reports_address || "";
+        this.dns_publish = c.dns_publish === true;
         this.parsedmarc_module = c.parsedmarc_module || "";
         // a configured domain that is no longer a sending domain stays
         // selectable, so saving does not clear it silently
@@ -449,6 +468,7 @@ export default {
         dmarc_reports_address: this.dmarc_reports_address,
         tls_reports_address: this.tls_reports_address,
         parsedmarc_module: this.parsedmarc_module,
+        dns_publish: this.dns_publish,
       };
       try {
         await this.runModuleTask("configure-module", data, {

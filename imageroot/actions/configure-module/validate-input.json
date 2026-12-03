@@ -731,6 +731,10 @@
             "type": "string",
             "maxLength": 32,
             "description": "ns8-parsedmarc instance (module id, list-parsedmarc-modules) that receives the reports of the rules with the parsedmarc action"
+        },
+        "dns_publish": {
+            "type": "boolean",
+            "description": "Write the DNS records of the sending domains (DKIM, SPF, DMARC, TLS-RPT, return path) through ns8-dnshelper, in the zones it manages and lets this module write. DKIM keys are replaced when they change; SPF, DMARC and the others are only added when the name has none."
         }
     },
     "additionalProperties": false

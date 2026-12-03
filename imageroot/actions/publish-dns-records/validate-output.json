@@ -1,0 +1,24 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Publish the DNS records output",
+    "$id": "http://nethserver.org/json-schema/task/output/kumomta/publish-dns-records",
+    "description": "What dnshelper did, or would do, for each sending domain",
+    "examples": [{"dry_run": true, "domains": {"example.org": {"zone": "example.org", "status": "dry_run", "detail": "", "records": [{"name": "dkim._domainkey.example.org", "type": "TXT", "check": "dkim", "status": "added"}]}}}],
+    "type": "object",
+    "required": ["dry_run", "domains"],
+    "properties": {
+        "dry_run": {"type": "boolean"},
+        "domains": {
+            "type": "object",
+            "additionalProperties": {
+                "type": "object",
+                "properties": {
+                    "zone": {"type": "string"},
+                    "status": {"type": "string"},
+                    "detail": {"type": "string"},
+                    "records": {"type": "array"}
+                }
+            }
+        }
+    }
+}

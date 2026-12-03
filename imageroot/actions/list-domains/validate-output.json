@@ -120,11 +120,32 @@
                                 }
                             }
                         }
+                    },
+                    "dns": {
+                        "type": "object",
+                        "description": "What ns8-dnshelper did with the records: zone, status (published, in_sync, unmanaged, not_permitted, error), detail, records",
+                        "properties": {
+                            "zone": {
+                                "type": "string"
+                            },
+                            "status": {
+                                "type": "string"
+                            },
+                            "detail": {
+                                "type": "string"
+                            },
+                            "records": {
+                                "type": "array"
+                            }
+                        }
                     }
                 }
             }
         },
         "require_verified_domains": {
+            "type": "boolean"
+        },
+        "dns_publish": {
             "type": "boolean"
         }
     }

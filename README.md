@@ -59,9 +59,15 @@ traffic and review the [sending platform responsibilities](docs/platform-respons
 - [docs/forwarding.md](docs/forwarding.md): forwarding mail of domains
   without mailboxes to verified external inboxes: address rules, SRS,
   DMARC, ARC, confirmation links
+- [docs/inbound-api.md](docs/inbound-api.md): rules that store messages or
+  post them to an application as signed webhook events; the HTTPS API for
+  addresses, destinations, messages and webhooks
+- [docs/masked-addresses.md](docs/masked-addresses.md): masked addresses
+  that hide the real inbox, with replies through the masked address
+- [docs/parsedmarc.md](docs/parsedmarc.md): DMARC and TLS reports handed to
+  ns8-parsedmarc, report addresses in the DNS records, tenant domain sync
 - [docs/inbound-routing.md](docs/inbound-routing.md): design of inbound
-  routing (forwarding is implemented; the inbound email API, masked
-  addresses and the ns8-parsedmarc integration are proposals)
+  routing, and its implementation status
 
 ## Install
 
@@ -109,7 +115,12 @@ Integration settings: `integrations`, `api_host`, `api_allowlist`,
 `webhook_signing_secret` (see [docs/api.md](docs/api.md)).
 
 Forwarding settings: `srs_domain`, `forward_arc_domain`,
-`forward_max_received` (see [docs/forwarding.md](docs/forwarding.md)).
+`forward_max_received` (see [docs/forwarding.md](docs/forwarding.md)),
+`reply_domain` ([docs/masked-addresses.md](docs/masked-addresses.md)),
+`inbound_retention_days`, `inbound_max_attachment_mb`, `inbound_spam_check`
+([docs/inbound-api.md](docs/inbound-api.md)), `dmarc_reports_address`,
+`tls_reports_address`, `parsedmarc_module`
+([docs/parsedmarc.md](docs/parsedmarc.md)).
 The rules and destinations are not `configure-module` fields: they have
 their own actions.
 
@@ -140,6 +151,16 @@ Other actions:
 | `resend-destination-confirmation` | admin | send a new confirmation link |
 | `confirm-destination` | admin | confirm a destination without the link |
 | `remove-destination` | admin | remove a destination no rule uses |
+| `list-inbound-webhooks` | reader | inbound webhook endpoints, without their secrets |
+| `add-inbound-webhook` | admin | add an endpoint; returns its signing secret once |
+| `update-inbound-webhook` | admin | change an endpoint, rotate its secret |
+| `remove-inbound-webhook` | admin | remove an endpoint no rule uses |
+| `list-inbound-webhook-deliveries` | reader | webhook and ns8-parsedmarc deliveries with their status |
+| `replay-inbound-webhook-delivery` | admin | send a delivery again |
+| `query-inbound-messages` | admin | stored inbound messages |
+| `fetch-inbound-message` | admin | a stored message, parsed |
+| `delete-inbound-message` | admin | delete a stored message |
+| `list-parsedmarc-modules` | reader | ns8-parsedmarc instances of the cluster |
 
 `configure-module` returns `{"warnings": [...]}`: `cluster_degraded` while
 a clustered instance uses local throttles, `sink_mode_enabled`

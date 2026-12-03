@@ -158,6 +158,20 @@ HTML page with a Confirm button; the POST of that button confirms the
 destination. 404 for an unknown, used or expired token; 429 over 30
 requests per minute per client.
 
+### Masked address disable link
+
+`GET /api/v1/alias/<token>` and `POST` on the same path, **without
+authentication** and outside `api_allowlist`: the `List-Unsubscribe` link
+of the messages forwarded through a masked address
+([masked-addresses.md](masked-addresses.md)). GET shows a page; POST (its
+button, or the RFC 8058 one-click request of a mail client) disables the
+address. Same rate limit as the confirmation link.
+
+### Addresses, destinations, messages, webhooks
+
+Scopes `aliases`, `messages` and `inbound`: see
+[inbound-api.md](inbound-api.md#https-api-of-the-integrations).
+
 ### SMTP
 
 Submission listener (default port 587), STARTTLS then `AUTH PLAIN` with a
@@ -189,6 +203,9 @@ secrets.
 | `list-recent-events` | reader | `{"types", "limit", "segments"}` | recent log records |
 | `list-inbound-rules`, `add-inbound-rule`, `update-inbound-rule`, `remove-inbound-rule` | reader / admin | see [forwarding.md](forwarding.md#actions) | rules of the forwarding |
 | `list-destinations`, `add-destination`, `resend-destination-confirmation`, `confirm-destination`, `remove-destination` | reader / admin | see [forwarding.md](forwarding.md#actions) | forwarding destinations |
+| `list-inbound-webhooks`, `add-inbound-webhook`, `update-inbound-webhook`, `remove-inbound-webhook`, `list-inbound-webhook-deliveries`, `replay-inbound-webhook-delivery` | reader / admin | see [inbound-api.md](inbound-api.md#ns8-actions) | inbound webhooks |
+| `query-inbound-messages`, `fetch-inbound-message`, `delete-inbound-message` | admin | see [inbound-api.md](inbound-api.md#ns8-actions) | stored inbound messages |
+| `list-parsedmarc-modules` | reader | | ns8-parsedmarc instances ([parsedmarc.md](parsedmarc.md)) |
 
 Integration credentials and the API host name are `configure-module`
 settings:

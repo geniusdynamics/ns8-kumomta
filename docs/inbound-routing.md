@@ -1,12 +1,11 @@
 # Inbound routing, forwarding and masked addresses (design)
 
-**Status: phase 1 partly implemented.** Forwarding with address rules,
-verified destinations, SRS, DMARC enforcement and the ARC seal is
-implemented and documented for administrators in
-[forwarding.md](forwarding.md); [Implementation status](#implementation-status)
-lists what differs from this design and what is still to do. The other
-sections remain a proposal, written against release 1.3.0: names of
-settings, actions and endpoints can change during implementation.
+**Status: implemented, with the differences listed in
+[Implementation status](#implementation-status).** Administrator guides:
+[forwarding.md](forwarding.md), [inbound-api.md](inbound-api.md),
+[masked-addresses.md](masked-addresses.md), [parsedmarc.md](parsedmarc.md).
+The sections below are the design as it was proposed against release
+1.3.0; where the implementation differs, the guides are authoritative.
 
 ## Goals
 
@@ -416,43 +415,47 @@ messages. For alias domains, do not request them (`ruf`), or keep
 
 ## Implementation status
 
-Phase 1, as implemented:
-
 | Item | Status |
 |---|---|
 | Rules `exact`, `prefix`, `suffix`, `catch_all`, plus addressing | done |
-| Actions `forward`, `relay`, `reject`, `drop` | done; `webhook` and `store` belong to phase 2 |
-| Rejection of unknown, disabled and expired addresses at RCPT (`550 5.1.1`) | done |
-| Verified destinations, confirmation message and link (GET shows a page, POST confirms) | done |
-| Forward rules with a pending destination answer `450 4.2.1` | done (the sender retries until the destination is confirmed) |
+| Actions `forward`, `relay`, `reject`, `drop`, `store`, `webhook`, `parsedmarc` | done |
+| Unknown, disabled, expired addresses and addresses over `max_messages` refused at RCPT (`550 5.1.1`) | done |
+| Verified destinations, confirmation link (GET shows a page, POST confirms) | done |
+| Up to 10 destinations per rule (fan-out in `smtp_server_data`, one copy per inbox) | done |
 | SRS rewrite, bounce reversal, refusal of forged or expired SRS addresses | done |
-| SPF, DKIM, ARC checks, DMARC evaluation, one `Authentication-Results` header | done |
-| `p=reject` enforced unless ARC passes or the peer is trusted | done |
-| ARC seal with the DKIM key of `forward_arc_domain` (local or OpenBao) | done |
+| SPF, DKIM, ARC checks, DMARC evaluation, `Authentication-Results`, `p=reject` enforced | done |
+| ARC seal with the DKIM key of `forward_arc_domain` | done |
 | Loop protection (`Received` count, `X-NS8-Forwarded`) | done |
-| Spam and virus scanner | **to do**: forwarded mail is not scanned yet |
-| Several destinations per rule | **to do**: one destination per rule |
-| `max_messages`, counters, per-destination rate limits | **to do** |
-| Inbound, Addresses and Destinations pages of the UI | **to do**: the actions are available through `api-cli` |
-| Cluster mirror of the rules | **to do**: each instance holds its own rules |
+| Spam check | done with an external Rspamd worker (`rspamd_url`, `inbound_spam_check`); no bundled scanner or ClamAV container |
+| Inbound store, retention, attachment limit | done (SQLite index + raw messages in `state/inbound`) |
+| Signed webhooks, retries with back-off, delivery history, replay | done (endpoint objects with their own secret) |
+| HTTPS API: addresses, destinations, messages, webhooks; scopes and quotas | done (`/api/v1/inbound/domains` not implemented: integrations add domains with `/api/v1/domains`) |
+| Masked addresses: generated addresses, expiry, message limit, one-click disable, reverse aliases, reply-through | done (disable link in `List-Unsubscribe` instead of a body footer; no "block this sender" link) |
+| ns8-parsedmarc: report intake, domain sync event, report addresses in the DNS records | done (`import-reports` action and `kumomta-domains-changed` handler in ns8-parsedmarc) |
+| Delivery metrics for the cluster metrics module | not done |
+| UI: Forwarding, Addresses, Destinations, Inbound messages, Webhooks pages | done |
+| Cluster mirror of the rules | not done: each instance holds its own rules |
+| End-user portal | not part of this module (built on the HTTPS API) |
 
-**Storage, as implemented.** The rules and destinations are kept in
-`state/settings.json` under `inbound_rules` and `forward_destinations`,
-edited only by their actions (and the confirmation endpoint) under the
-settings lock, never by `configure-module`. Each change renders
-`inbound_rules.toml`, which the policy reads through `kumo.memoize` with the
-configuration epoch, so a change applies without restarting kumod. Only the
-SHA-256 hash of a confirmation token is stored. SQLite stays the plan for
-the counters and the message store of phase 2, where the volume of writes
-justifies a database.
+**Storage, as implemented.** The rules, destinations and webhook endpoints
+are in `state/settings.json`, edited only by their actions, the HTTPS API
+and the links, under the settings lock, never by `configure-module`. Each
+change renders `inbound_rules.toml`, read by the policy through
+`kumo.memoize` with the configuration epoch, so a change applies without
+restarting kumod. The inbound store (`state/inbound`) keeps what changes per
+message: stored messages, deliveries, counters and reverse aliases. Only
+SHA-256 hashes of the confirmation tokens are kept; the disable links are
+HMAC-signed rule ids.
 
-**Tests.** `tests/test_inbound.py` covers validation, tokens, SRS, the
-rendered data and the confirmation page; `tests/test_inbound_policy.py`
-runs the rendered policy on the pinned KumoMTA image (`tests/kumod_bench.py`)
-and sends real SMTP transactions: forwarding, matching order, rejections,
-SRS bounces, DMARC, loops and the open-relay checks. Both run in the
-"Unit and policy tests" workflow; `tests/kumomta.robot` checks the actions
-on a real NS8 node.
+**Tests.** `tests/test_inbound.py` and `tests/test_inbound_api.py` cover the
+Python code and the HTTPS API; `tests/test_inbound_policy.py` and
+`tests/test_inbound_features.py` run the rendered policy on the pinned
+KumoMTA image (`tests/kumod_bench.py`), with kumomta-api, and send real SMTP
+transactions: forwarding, fan-out, rejections, SRS, DMARC, loops, storage,
+webhooks with retries, parsedmarc hand-off, message limits, masked
+forwarding and replies, disable links. Both groups run in the "Unit and
+policy tests" workflow; `tests/kumomta.robot` checks the actions on an NS8
+node.
 
 ## Open questions
 

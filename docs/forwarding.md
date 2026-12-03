@@ -5,14 +5,25 @@ each message to a verified external inbox (a Gmail, Outlook or any other
 address). It decides during the SMTP session whether an address exists and
 where it goes, rejects unknown addresses before the message is accepted,
 and rewrites the forwarded copy so it keeps passing SPF, DKIM and DMARC at
-the receiving provider. Nothing is stored.
+the receiving provider. A rule can forward to up to ten inboxes. Nothing is
+stored, unless a rule asks for it (see [inbound-api.md](inbound-api.md)).
 
 Example: `hello@example.org`, `sales-kenya@example.org` and every address
 starting with `sales-` go to `owner@gmail.com`; any other address of
 `example.org` gets `550 5.1.1`.
 
-The design, and what is planned next (spam scanner, inbound API, masked
-addresses), is in [inbound-routing.md](inbound-routing.md).
+Related guides:
+
+- [inbound-api.md](inbound-api.md): rules that store messages, send them to
+  an application as signed webhook events, or hand DMARC reports to
+  ns8-parsedmarc; the HTTPS API of the integrations;
+- [masked-addresses.md](masked-addresses.md): addresses that hide the real
+  inbox from the senders, with replies through the masked address;
+- [parsedmarc.md](parsedmarc.md): DMARC and TLS reports with ns8-parsedmarc;
+- [inbound-routing.md](inbound-routing.md): the design.
+
+The administrator pages are **Forwarding** (settings), **Addresses**
+(rules), **Destinations**, **Inbound messages** and **Webhooks**.
 
 ## How a message flows
 
@@ -235,8 +246,11 @@ A change applies within seconds, without restarting kumod.
 | `domain` | the alias domain; not the SRS or bounce domain |
 | `match` | `exact` (default), `prefix`, `suffix` or `catch_all` |
 | `local_part` | the local part, prefix or suffix, lowercase; empty for `catch_all` |
-| `action` | `forward`, `relay`, `reject` or `drop` |
-| `destinations` | for `forward`: one destination id |
+| `action` | `forward`, `relay`, `reject`, `drop`, `store`, `webhook` or `parsedmarc` |
+| `destinations` | for `forward`: 1 to 10 destination ids |
+| `max_messages` | optional; after this many messages the address answers 550 (state `limit_reached`); 0 for no limit |
+| `reply_through` | `forward` only: masked address ([masked-addresses.md](masked-addresses.md)) |
+| `webhook_id` | `webhook` only: the endpoint that receives the events ([inbound-api.md](inbound-api.md)) |
 | `enabled` | `false`: the address answers 550 |
 | `expires_at` | optional UTC time (`2026-12-31T23:59:59Z`); after it the address answers 550 |
 | `label` | free text, up to 128 characters |
@@ -247,10 +261,25 @@ Actions:
 
 | Action | Result |
 |---|---|
-| `forward` | sent to the destination, as described above |
+| `forward` | one copy to each verified destination, as described above |
 | `relay` | delivered to the domain's internal host from `inbound_routes`, with the `Authentication-Results` header added; the domain must be in `inbound_routes` |
 | `reject` | `550 5.1.1` at RCPT, as for an unknown address |
 | `drop` | accepted (`250`) and discarded |
+| `store` | kept in the inbound store, readable on the Inbound messages page and through the API |
+| `webhook` | stored, and posted as a signed `inbound.received` event to the rule's webhook endpoint |
+| `parsedmarc` | stored, and handed to the ns8-parsedmarc instance of `parsedmarc_module` |
+
+**Several destinations.** Before kumod splits the transaction, the policy
+replaces the recipient of a forward rule with its verified destinations;
+each copy is then forwarded on its own. Destinations still pending are
+skipped. When several aliases of one transaction reach the same inbox, it
+gets one copy.
+
+**Counters.** Every accepted message is counted per rule (`message_count`,
+`last_message_at` in `list-inbound-rules`). With `max_messages`, the message
+that reaches the limit is the last one accepted: the rule turns to
+`limit_reached` and its address answers `550`. Enabling the rule again or
+changing `max_messages` reopens it.
 
 Matching order for a recipient `user@domain`:
 
@@ -266,8 +295,20 @@ disabled or expired: the domain is never relayed elsewhere. Domains of
 `inbound_routes` without rules keep their behaviour (the whole domain is
 relayed to its internal host).
 
-States returned by `list-inbound-rules`: `active`, `disabled`, `expired`,
-`unverified` (a forward rule whose destination is not confirmed).
+States returned by `list-inbound-rules`: `active`, `disabled`,
+`limit_reached`, `expired`, `unverified` (a forward rule with no confirmed
+destination yet).
+
+**Spam check.** With `inbound_spam_check` and the Rspamd worker of
+`rspamd_url` ([submission-guardrails.md](submission-guardrails.md)), every
+message to a rule domain is scanned once, at the end of DATA:
+
+| Rspamd action | Result |
+|---|---|
+| `reject` | `550 5.7.1` |
+| `soft reject`, `greylist` | `451 4.7.1`, the sender retries |
+| `add header`, `rewrite subject` | `X-Spam: Yes` and `X-Spam-Score` added; never forwarded (`550`), kept by `store` and `webhook` rules with `spam` set |
+| no answer | `451 4.7.1` |
 
 ## Destinations
 
@@ -285,7 +326,7 @@ remove or change its rules first.
 
 | Action | Role | Input | Output |
 |---|---|---|---|
-| `list-inbound-rules` | reader | `{"owner"}` optional | `{"rules", "srs_domain", "forwarding_enabled"}` |
+| `list-inbound-rules` | reader | `{"owner"}` optional | `{"rules", "srs_domain", "forwarding_enabled", "reply_domain", "reply_through_enabled"}` |
 | `add-inbound-rule` | admin | rule fields | the rule |
 | `update-inbound-rule` | admin | `{"id"}` and the fields to change (not `owner`) | the rule |
 | `remove-inbound-rule` | admin | `{"id"}` | `{"id", "removed": true}` |
@@ -296,8 +337,9 @@ remove or change its rules first.
 | `remove-destination` | admin | `{"id"}` | `{"id", "removed": true}` |
 
 `get-configuration` returns `srs_domain`, `forward_arc_domain`,
-`forward_max_received` and `inbound_summary` (`rules`, `destinations`,
-`pending_destinations`). The list actions never return tokens or token
+`forward_max_received`, the settings of the other guides and
+`inbound_summary` (`rules`, `destinations`, `pending_destinations`,
+`webhooks`, `stored_messages`). The list actions never return tokens or token
 hashes; they do return the destination addresses, which readers of the
 module can see.
 
@@ -309,7 +351,11 @@ Validation errors (exit code 3, `validation-failed`):
 | `invalid_domain`, `invalid_local_part`, `invalid_match`, `invalid_action`, `invalid_label`, `invalid_tenant`, `invalid_expires_at` | malformed field |
 | `reserved_domain` | the rule's domain is the SRS or bounce domain |
 | `rule_exists` | same domain, match and local part as another rule |
-| `invalid_destinations` | a `forward` rule without exactly one destination |
+| `invalid_destinations` | a `forward` rule without 1 to 10 destinations |
+| `invalid_max_messages` | `max_messages` out of 0 to 1000000 |
+| `reply_domain_required`, `alias_domain_not_sending` | masked address without `reply_domain`, or whose domain is not a sending domain |
+| `webhook_not_found` | unknown webhook endpoint, or one of another owner |
+| `parsedmarc_module_required` | a `parsedmarc` rule without `parsedmarc_module` (administrator rules only) |
 | `destination_not_found` | unknown destination, or one of another owner |
 | `inbound_route_required` | a `relay` rule for a domain missing from `inbound_routes` |
 | `integration_not_found` | unknown `owner` |
@@ -332,12 +378,10 @@ the bounces of messages forwarded before the restore deliverable.
 
 ## Limits of this release
 
-- No spam or virus scanning yet: spam sent to an alias is forwarded, which
-  can harm the reputation of the sending IPs. Prefer `exact` and `prefix`
-  rules over `catch_all` until the scanner exists, and remove aliases that
-  attract spam.
-- One destination per rule.
-- No per-address message limits or counters.
-- No UI pages yet: use the actions above.
+- The spam check needs an Rspamd worker of your own (`rspamd_url`); the
+  module does not bundle one. Without it, spam sent to an alias is
+  forwarded, which can harm the reputation of the sending IPs: prefer
+  `exact` and `prefix` rules over `catch_all`, and use `max_messages` or
+  disable aliases that attract spam.
 - In a cluster, each instance has its own rules: point the MX of an alias
   domain at one instance, or add the same rules to each.

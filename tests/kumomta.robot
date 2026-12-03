@@ -28,6 +28,10 @@ ${HOOK_TOKEN}      ci-webhook-bearer-token
 ${HOOK_SECRET}     ci-webhook-signing-secret-2026
 ${METRICS_HOST}    mta-metrics.ns8-ci.test
 ${METRICS_PASS}    CiMetricsPass2026
+# Forwarding (docs/forwarding.md): aliases of ALIAS_DOMAIN forward to a
+# destination of DEFER_DOMAIN, the envelope sender becomes SRS_DOMAIN
+${ALIAS_DOMAIN}    alias.ns8-ci.test
+${SRS_DOMAIN}      fwd.ns8-ci.test
 
 *** Keywords ***
 Run action
@@ -147,6 +151,20 @@ Metrics answer
     Should Be Equal As Integers    ${rc}  0    ${output}
     ${output} =    Evaluate    $output.lower()
     Should Match Regexp    ${output}    ^http/\\S+ ${expected}
+    RETURN    ${output}
+
+Action fails
+    [Arguments]    ${action}    ${data}
+    ${output}  ${rc} =    Execute Command    api-cli run module/${module_id}/${action} --data '${data}'
+    ...    return_rc=True
+    Should Not Be Equal As Integers    ${rc}  0    ${action} unexpectedly succeeded: ${output}
+    RETURN    ${output}
+
+Alias RCPT reply
+    [Arguments]    ${recipient}
+    ${output}  ${rc} =    Execute Command    python3 ${CHECK} rcpt 127.0.0.1 25 someone@example.net ${recipient}
+    ...    return_rc=True
+    Should Be Equal As Integers    ${rc}  0    ${output}
     RETURN    ${output}
 
 State file
@@ -654,6 +672,78 @@ Check if provisioned mode works against a fake ns8-openbao
     Should Be Equal    ${r}[revoked]    dropped
     Should Be True    ${r}[fallback_local]
     [Teardown]    Execute Command    rm -rf /tmp/kumo-obc
+
+Check if forwarding needs the SRS domain
+    ${output} =    Action fails    add-inbound-rule    {"domain":"${ALIAS_DOMAIN}","local_part":"hello","action":"forward","destinations":["dnone"]}
+    Should Contain    ${output}    srs_domain_required
+
+Check if the SRS domain can be configured
+    ${result} =    Configure    {"srs_domain":"${SRS_DOMAIN}"}
+    ${config} =    Get configuration
+    Should Be Equal    ${config}[srs_domain]    ${SRS_DOMAIN}
+    ${output}  ${rc} =    State file    stat -c %a secrets/srs_key
+    Should Be Equal As Integers    ${rc}  0    ${output}
+    Should Be Equal    ${output}    600
+
+Check if a forwarding destination starts unverified
+    ${dest} =    Run action    add-destination    {"address":"owner@${DEFER_DOMAIN}"}
+    Should Be Equal    ${dest}[status]    pending
+    Set Suite Variable    ${DEST_ID}    ${dest}[id]
+    ${list} =    Run action    list-destinations
+    ${text} =    Evaluate    json.dumps($list)    modules=json
+    Should Not Contain    ${text}    token
+
+Check if an inbound rule can be added and listed
+    ${rule} =    Run action    add-inbound-rule    {"domain":"${ALIAS_DOMAIN}","local_part":"hello","action":"forward","destinations":["${DEST_ID}"],"label":"CI alias"}
+    Should Be Equal    ${rule}[address]    hello@${ALIAS_DOMAIN}
+    Should Be Equal    ${rule}[state]    unverified
+    Set Suite Variable    ${RULE_ID}    ${rule}[id]
+    ${list} =    Run action    list-inbound-rules
+    Should Be True    ${list}[forwarding_enabled]
+    ${ids} =    Evaluate    [r['id'] for r in $list['rules']]
+    Should Contain    ${ids}    ${RULE_ID}
+
+Check if an alias with an unverified destination is deferred
+    ${output} =    Wait Until Keyword Succeeds    1 min    5 sec    Alias RCPT reply    hello@${ALIAS_DOMAIN}
+    Should Start With    ${output}    450
+
+Check if a confirmed destination activates the alias
+    ${dest} =    Run action    confirm-destination    {"id":"${DEST_ID}"}
+    Should Be Equal    ${dest}[status]    verified
+    ${list} =    Run action    list-inbound-rules
+    # A dict, not a comprehension filtering on $RULE_ID: Robot variables
+    # are not visible inside a comprehension's scope
+    ${states} =    Evaluate    {r['id']: r['state'] for r in $list['rules']}
+    Should Be Equal    ${states}[${RULE_ID}]    active
+    ${output} =    Wait Until Keyword Succeeds    1 min    5 sec    Alias RCPT reply    hello@${ALIAS_DOMAIN}
+    Should Start With    ${output}    250
+
+Check if an unknown alias is rejected
+    ${output} =    Alias RCPT reply    nobody@${ALIAS_DOMAIN}
+    Should Start With    ${output}    550
+
+Check if a forged SRS address is rejected
+    ${output} =    Alias RCPT reply    SRS0=AAAAAA=AA=example.com=someone@${SRS_DOMAIN}
+    Should Start With    ${output}    550
+
+Check if a disabled alias is rejected
+    ${rule} =    Run action    update-inbound-rule    {"id":"${RULE_ID}","enabled":false}
+    Should Be Equal    ${rule}[state]    disabled
+    ${output} =    Wait Until Keyword Succeeds    1 min    5 sec    Alias RCPT reply    hello@${ALIAS_DOMAIN}
+    Should Start With    ${output}    550
+
+Check if a destination in use cannot be removed
+    ${output} =    Action fails    remove-destination    {"id":"${DEST_ID}"}
+    Should Contain    ${output}    destination_in_use
+
+Check if the inbound rule and the destination can be removed
+    Run action    remove-inbound-rule    {"id":"${RULE_ID}"}
+    Run action    remove-destination    {"id":"${DEST_ID}"}
+    ${list} =    Run action    list-inbound-rules
+    Should Be Empty    ${list}[rules]
+    ${list} =    Run action    list-destinations
+    Should Be Empty    ${list}[destinations]
+    ${result} =    Configure    {"srs_domain":""}
 
 Check if kumomta is removed correctly
     ${rc} =    Execute Command    remove-module --no-preserve ${module_id}

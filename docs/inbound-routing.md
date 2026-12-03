@@ -1,10 +1,12 @@
 # Inbound routing, forwarding and masked addresses (design)
 
-**Status: proposal.** Nothing in this document is implemented yet. It
-describes how the module could grow from an outbound relay with
-domain-level inbound relaying into an inbound mail router, written
-against release 1.3.0. Names of settings, actions and endpoints are
-proposals and can change during implementation.
+**Status: phase 1 partly implemented.** Forwarding with address rules,
+verified destinations, SRS, DMARC enforcement and the ARC seal is
+implemented and documented for administrators in
+[forwarding.md](forwarding.md); [Implementation status](#implementation-status)
+lists what differs from this design and what is still to do. The other
+sections remain a proposal, written against release 1.3.0: names of
+settings, actions and endpoints can change during implementation.
 
 ## Goals
 
@@ -129,7 +131,8 @@ exact rule for `user+tag` exists. A recipient of an inbound domain with no
 matching rule is rejected; a domain of `inbound_routes` with no rules keeps
 today's behaviour (relay of the whole domain).
 
-**Storage.** The rules live in SQLite, `state/inbound/rules.db`, written
+**Storage (proposal; phase 1 keeps the rules in `settings.json`, see
+[Implementation status](#implementation-status)).** The rules live in SQLite, `state/inbound/rules.db`, written
 only by `kumomta-api` and the module actions under the settings lock
 already shared by `configure-module`, the domain actions and the API
 daemon. The policy reads it with the `sqlite` module through
@@ -149,7 +152,10 @@ before any rule can use it: otherwise the MTA is an open forwarder.
 
 1. A destination is added (UI, action or API): status `pending`.
 2. The module sends a message with a link to
-   `https://<api_host>/v1/verify/<token>` (random token, valid 24 hours).
+   `https://<api_host>/api/v1/confirm-destination/<token>` (random token,
+   valid 24 hours). The link opens a page with a button: only the POST of
+   that button confirms, so a mail scanner that follows links cannot
+   confirm a destination by itself.
 3. Opening the link sets the destination `verified`. Removing it disables
    the rules that forward to it.
 
@@ -187,7 +193,8 @@ message to the scanner's HTTP API on the loopback and acts on the score:
 | between the two | deliver with `X-Spam: Yes`; never forwarded, only stored or sent to a webhook |
 | over `spam_reject_score`, or a virus | reject at the end of DATA |
 
-The scanner is mandatory for `forward` rules: forwarding spam to Gmail or
+Not implemented yet (see [Implementation status](#implementation-status)).
+The scanner is meant to be mandatory for `forward` rules: forwarding spam to Gmail or
 Outlook damages the reputation of the sending IPs, and then legitimate
 forwarded mail is blocked too. If the scanner does not answer, the message
 gets `451` instead of being forwarded unscanned.
@@ -406,6 +413,46 @@ messages. For alias domains, do not request them (`ruf`), or keep
 | 2. Inbound API | `store` and `webhook` actions, storage with retention, signed webhooks with retries and replay, messages API, new scopes and limits | a message to a `webhook` rule produces one signed event and its raw MIME and attachments are retrievable |
 | 3. Masked addresses | generated addresses, expiry and message limits, disable and block links, reverse aliases and reply-through, end-user portal (separate module) | a reply from the real inbox reaches the shop from the masked address, with no trace of the real address in the delivered message |
 | 4. parsedmarc | report intake, domain sync event, DNS records with reports and TLS-RPT addresses, delivery metrics | a new customer domain appears in its ns8-parsedmarc tenant without manual steps, and its reports are ingested through this MTA |
+
+## Implementation status
+
+Phase 1, as implemented:
+
+| Item | Status |
+|---|---|
+| Rules `exact`, `prefix`, `suffix`, `catch_all`, plus addressing | done |
+| Actions `forward`, `relay`, `reject`, `drop` | done; `webhook` and `store` belong to phase 2 |
+| Rejection of unknown, disabled and expired addresses at RCPT (`550 5.1.1`) | done |
+| Verified destinations, confirmation message and link (GET shows a page, POST confirms) | done |
+| Forward rules with a pending destination answer `450 4.2.1` | done (the sender retries until the destination is confirmed) |
+| SRS rewrite, bounce reversal, refusal of forged or expired SRS addresses | done |
+| SPF, DKIM, ARC checks, DMARC evaluation, one `Authentication-Results` header | done |
+| `p=reject` enforced unless ARC passes or the peer is trusted | done |
+| ARC seal with the DKIM key of `forward_arc_domain` (local or OpenBao) | done |
+| Loop protection (`Received` count, `X-NS8-Forwarded`) | done |
+| Spam and virus scanner | **to do**: forwarded mail is not scanned yet |
+| Several destinations per rule | **to do**: one destination per rule |
+| `max_messages`, counters, per-destination rate limits | **to do** |
+| Inbound, Addresses and Destinations pages of the UI | **to do**: the actions are available through `api-cli` |
+| Cluster mirror of the rules | **to do**: each instance holds its own rules |
+
+**Storage, as implemented.** The rules and destinations are kept in
+`state/settings.json` under `inbound_rules` and `forward_destinations`,
+edited only by their actions (and the confirmation endpoint) under the
+settings lock, never by `configure-module`. Each change renders
+`inbound_rules.toml`, which the policy reads through `kumo.memoize` with the
+configuration epoch, so a change applies without restarting kumod. Only the
+SHA-256 hash of a confirmation token is stored. SQLite stays the plan for
+the counters and the message store of phase 2, where the volume of writes
+justifies a database.
+
+**Tests.** `tests/test_inbound.py` covers validation, tokens, SRS, the
+rendered data and the confirmation page; `tests/test_inbound_policy.py`
+runs the rendered policy on the pinned KumoMTA image (`tests/kumod_bench.py`)
+and sends real SMTP transactions: forwarding, matching order, rejections,
+SRS bounces, DMARC, loops and the open-relay checks. Both run in the
+"Unit and policy tests" workflow; `tests/kumomta.robot` checks the actions
+on a real NS8 node.
 
 ## Open questions
 

@@ -424,6 +424,22 @@
             "maxLength": 253,
             "description": "Return path, bounce and feedback-loop domain handled by this MTA, empty to disable"
         },
+        "srs_domain": {
+            "type": "string",
+            "maxLength": 253,
+            "description": "Domain of the rewritten (SRS) envelope senders of forwarded mail; its MX points to this MTA and its SPF authorizes it. Empty disables forwarding. See docs/inbound-routing.md"
+        },
+        "forward_arc_domain": {
+            "type": "string",
+            "maxLength": 253,
+            "description": "Sending domain whose DKIM key seals forwarded messages with ARC, empty for no ARC seal"
+        },
+        "forward_max_received": {
+            "type": "integer",
+            "minimum": 5,
+            "maximum": 100,
+            "description": "A message with more Received headers is not forwarded (loop protection)"
+        },
         "cluster_store": {
             "type": "string",
             "enum": [

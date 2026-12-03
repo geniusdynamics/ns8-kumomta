@@ -42,6 +42,11 @@ config["integrations"] = [dict({"tenant_prefix": "", "max_domains": 0}, **i, pas
                                domains_count=owned.get(i["name"], 0))
                           for i in settings["integrations"]]
 config["spf_mechanism"] = kumo.spf_mechanism(settings) if settings["hostname"] else ""
+config["inbound_summary"] = {
+    "rules": len(settings["inbound_rules"]),
+    "destinations": len(settings["forward_destinations"]),
+    "pending_destinations": sum(1 for d in settings["forward_destinations"] if d.get("status") != "verified"),
+}
 config["api_endpoints"] = {
     "inject": f"https://{settings['api_host']}/api/inject/v1",
     "domains": f"https://{settings['api_host']}/api/v1/domains",

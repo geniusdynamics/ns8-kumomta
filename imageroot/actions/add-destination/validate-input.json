@@ -1,0 +1,28 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Add a forwarding destination",
+    "$id": "http://nethserver.org/json-schema/task/input/kumomta/add-destination",
+    "examples": [
+        {
+            "address": "someone@gmail.com"
+        }
+    ],
+    "type": "object",
+    "required": [
+        "address"
+    ],
+    "properties": {
+        "address": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 254,
+            "description": "External address that receives the forwarded mail"
+        },
+        "owner": {
+            "type": "string",
+            "maxLength": 32,
+            "description": "Integration that owns the destination, empty for the administrator"
+        }
+    },
+    "additionalProperties": false
+}

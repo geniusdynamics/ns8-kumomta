@@ -16,6 +16,10 @@
 # Optional API host name of the sending platforms: /api/inject goes to
 # kumod (integration credentials, acl.toml grants them /api/inject only),
 # /api/v1 to the domain management daemon (kumomta-api.service).
+# /api/v1/confirm-destination, the confirmation link of the forwarding
+# destinations (docs/inbound-routing.md), has its own route without the
+# api_allowlist: the owners of the destinations open it from anywhere.
+# Traefik prefers the longer path, so only that path skips the allowlist.
 
 import os
 import sys
@@ -58,7 +62,9 @@ def delete_route(instance):
 api_routes = {
     os.environ['MODULE_ID'] + '-api-inject': ('/api/inject', os.environ['TCP_PORT']),
     os.environ['MODULE_ID'] + '-api': ('/api/v1', kumo.daemon_port()),
+    os.environ['MODULE_ID'] + '-api-confirm': ('/api/v1/confirm-destination', kumo.daemon_port()),
 }
+public_paths = ['/api/v1/confirm-destination']
 # .api-routes: the routes exist, delete them when the host name goes away
 had_routes = os.path.exists(".api-routes")
 for instance, (path, port) in api_routes.items():
@@ -72,7 +78,7 @@ for instance, (path, port) in api_routes.items():
             'http2https': True,
             'lets_encrypt': settings["lets_encrypt"],
         }
-        if settings["api_allowlist"]:
+        if settings["api_allowlist"] and path not in public_paths:
             route['ip_allowlist'] = settings["api_allowlist"]
         agent.set_route(route)
         open(".api-routes", "w").close()

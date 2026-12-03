@@ -76,6 +76,8 @@ settings["domains"] = sorted(normalized, key=lambda d: d["domain"])
 settings["api_host"] = settings["api_host"].lower()
 settings["api_allowlist"] = [kumo.normalize_network(n) for n in settings["api_allowlist"]]
 settings["bounce_domain"] = settings["bounce_domain"].lower().rstrip(".")
+settings["srs_domain"] = settings["srs_domain"].lower().rstrip(".")
+settings["forward_arc_domain"] = settings["forward_arc_domain"].lower().rstrip(".")
 settings["inbound_routes"] = sorted([{
     "domain": r["domain"].lower(),
     "host": r["host"],

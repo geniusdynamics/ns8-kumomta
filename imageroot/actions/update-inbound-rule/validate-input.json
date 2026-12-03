@@ -1,0 +1,86 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Change an inbound address rule",
+    "$id": "http://nethserver.org/json-schema/task/input/kumomta/update-inbound-rule",
+    "examples": [
+        {
+            "id": "r1a2b3c4d5e6f",
+            "enabled": false
+        },
+        {
+            "id": "r1a2b3c4d5e6f",
+            "expires_at": ""
+        }
+    ],
+    "type": "object",
+    "required": [
+        "id"
+    ],
+    "properties": {
+        "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+        },
+        "domain": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 253,
+            "description": "Domain of the address. Its MX record points to this MTA"
+        },
+        "match": {
+            "type": "string",
+            "enum": [
+                "exact",
+                "prefix",
+                "suffix",
+                "catch_all"
+            ],
+            "description": "exact: one local part; prefix/suffix: every local part starting/ending with local_part; catch_all: every other address of the domain"
+        },
+        "local_part": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "Local part (before @), prefix or suffix; ignored for catch_all"
+        },
+        "action": {
+            "type": "string",
+            "enum": [
+                "forward",
+                "relay",
+                "reject",
+                "drop"
+            ],
+            "description": "forward: to the verified destination; relay: to the inbound route of the domain; reject: answer 550; drop: accept and discard"
+        },
+        "destinations": {
+            "type": "array",
+            "maxItems": 1,
+            "items": {
+                "type": "string",
+                "maxLength": 32
+            },
+            "description": "forward: id of a forwarding destination (list-destinations)"
+        },
+        "enabled": {
+            "type": "boolean",
+            "description": "Off: the address answers 550"
+        },
+        "expires_at": {
+            "type": "string",
+            "maxLength": 32,
+            "description": "Optional ISO 8601 date-time (2026-12-31T23:59:59Z) after which the address answers 550"
+        },
+        "label": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Free text, for example the shop or event of the address"
+        },
+        "tenant": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "Optional tenant of the messages (logs, webhooks)"
+        }
+    },
+    "additionalProperties": false
+}

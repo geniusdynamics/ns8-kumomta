@@ -1,0 +1,37 @@
+name: "Unit and policy tests"
+
+# Runs tests/test_*.py on every push and pull request, without an NS8 node:
+# - the Python module (settings, validation, rendering, SRS, actions schemas)
+# - the confirmation page of kumomta-api over HTTP
+# - the rendered init.lua on the pinned KumoMTA image (tests/kumod_bench.py
+#   starts kumod in Docker and talks SMTP to it)
+# The Robot Framework suite runs on QEMU after "Publish images".
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: "Run unit and policy tests"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the test dependencies
+        run: python -m pip install cryptography jsonschema dnspython
+      - name: Pull the pinned KumoMTA image
+        run: |
+          version=$(sed -n 's/^KUMOMTA_VERSION=//p' build-images.sh)
+          docker pull "ghcr.io/kumocorp/kumomta:${version}"
+      - name: Run the tests
+        env:
+          # The policy tests fail instead of skipping without Docker
+          KUMOD_BENCH_REQUIRED: "1"
+        run: python -m unittest discover -s tests -p 'test_*.py' -v

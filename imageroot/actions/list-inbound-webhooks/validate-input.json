@@ -1,0 +1,20 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "List the inbound webhook endpoints",
+    "$id": "http://nethserver.org/json-schema/task/input/kumomta/list-inbound-webhooks",
+    "type": "object",
+    "examples": [
+        {},
+        {
+            "owner": "platform1"
+        }
+    ],
+    "properties": {
+        "owner": {
+            "type": "string",
+            "maxLength": 32,
+            "description": "Only the items of this integration ('' for the administrator)"
+        }
+    },
+    "additionalProperties": false
+}

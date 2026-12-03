@@ -1,0 +1,23 @@
+#!/usr/bin/env python3
+
+#
+# Copyright (C) 2026 Genius Dynamics
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+# Send a webhook event or a report for ns8-parsedmarc again (delivered,
+# failed or pending): the delivery worker of kumomta-api picks it up
+# within seconds.
+
+import json
+import sys
+import agent
+import kumomta_inbound as inbound
+
+request = json.load(sys.stdin)
+view = inbound.replay(request["id"])
+if not view:
+    agent.set_status("validation-failed")
+    json.dump([{"field": "id", "parameter": "id", "value": request["id"], "error": "delivery_not_found"}], fp=sys.stdout)
+    sys.exit(3)
+json.dump(view, fp=sys.stdout)

@@ -69,7 +69,7 @@ class RuleValidationTest(unittest.TestCase):
             ({"domain": "example.org", "local_part": "a", "action": "forward", "destinations": ["dx"]},
              "destination_not_found"),
             ({"domain": "example.org", "local_part": "a", "action": "forward",
-              "destinations": [dest["id"], dest["id"]]}, "invalid_destinations"),
+              "destinations": [f"d{i}" for i in range(11)]}, "invalid_destinations"),
             ({"domain": "example.org", "local_part": "a", "action": "relay"}, "inbound_route_required"),
             ({"domain": "example.org", "local_part": "a", "action": "reject", "expires_at": "tomorrow"},
              "invalid_expires_at"),
@@ -454,8 +454,7 @@ class ActionSchemaTest(unittest.TestCase):
 
     def test_rule_fields_of_the_schema_match_the_code(self):
         props = set(self.schema("add-inbound-rule", "input")["properties"])
-        self.assertEqual(props, {"domain", "match", "local_part", "action", "destinations", "enabled",
-                                 "expires_at", "label", "tenant", "owner"})
+        self.assertEqual(props, set(kumo.RULE_FIELDS) | {"generate"})
         self.assertEqual(self.schema("add-inbound-rule", "input")["properties"]["match"]["enum"], kumo.RULE_MATCHES)
         self.assertEqual(self.schema("add-inbound-rule", "input")["properties"]["action"]["enum"], kumo.RULE_ACTIONS)
 

@@ -467,6 +467,12 @@
                     },
                     "password_set": {
                         "type": "boolean"
+                    },
+                    "max_addresses": {
+                        "type": "integer"
+                    },
+                    "max_destinations": {
+                        "type": "integer"
                     }
                 },
                 "additionalProperties": false
@@ -503,9 +509,21 @@
             "type": "object",
             "description": "Counts of the inbound rules and forwarding destinations (list-inbound-rules and list-destinations return them)",
             "properties": {
-                "rules": {"type": "integer"},
-                "destinations": {"type": "integer"},
-                "pending_destinations": {"type": "integer"}
+                "rules": {
+                    "type": "integer"
+                },
+                "destinations": {
+                    "type": "integer"
+                },
+                "pending_destinations": {
+                    "type": "integer"
+                },
+                "webhooks": {
+                    "type": "integer"
+                },
+                "stored_messages": {
+                    "type": "integer"
+                }
             }
         },
         "webhook_signing_secret_set": {
@@ -713,6 +731,27 @@
         },
         "rspamd_password_set": {
             "type": "boolean"
+        },
+        "reply_domain": {
+            "type": "string"
+        },
+        "inbound_retention_days": {
+            "type": "integer"
+        },
+        "inbound_max_attachment_mb": {
+            "type": "integer"
+        },
+        "inbound_spam_check": {
+            "type": "boolean"
+        },
+        "dmarc_reports_address": {
+            "type": "string"
+        },
+        "tls_reports_address": {
+            "type": "string"
+        },
+        "parsedmarc_module": {
+            "type": "string"
         }
     },
     "additionalProperties": false

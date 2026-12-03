@@ -14,6 +14,11 @@ import OpenBao from "../views/OpenBao.vue";
 import Integrations from "../views/Integrations.vue";
 import Cluster from "../views/Cluster.vue";
 import SendingIps from "../views/SendingIps.vue";
+import Forwarding from "../views/Forwarding.vue";
+import Addresses from "../views/Addresses.vue";
+import Destinations from "../views/Destinations.vue";
+import InboundMessages from "../views/InboundMessages.vue";
+import Webhooks from "../views/Webhooks.vue";
 
 Vue.use(VueRouter);
 
@@ -48,6 +53,31 @@ const routes = [
     path: "/delivery",
     name: "Delivery",
     component: Delivery,
+  },
+  {
+    path: "/forwarding",
+    name: "Forwarding",
+    component: Forwarding,
+  },
+  {
+    path: "/addresses",
+    name: "Addresses",
+    component: Addresses,
+  },
+  {
+    path: "/destinations",
+    name: "Destinations",
+    component: Destinations,
+  },
+  {
+    path: "/inbound-messages",
+    name: "InboundMessages",
+    component: InboundMessages,
+  },
+  {
+    path: "/webhooks",
+    name: "Webhooks",
+    component: Webhooks,
   },
   {
     path: "/integrations",

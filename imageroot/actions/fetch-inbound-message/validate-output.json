@@ -1,0 +1,115 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Stored inbound message",
+    "$id": "http://nethserver.org/json-schema/task/output/kumomta/fetch-inbound-message",
+    "type": "object",
+    "required": [
+        "id",
+        "subject",
+        "headers",
+        "attachments"
+    ],
+    "properties": {
+        "id": {
+            "type": "string"
+        },
+        "received_at": {
+            "type": "string"
+        },
+        "rule_id": {
+            "type": "string"
+        },
+        "action": {
+            "type": "string"
+        },
+        "owner": {
+            "type": "string"
+        },
+        "tenant": {
+            "type": "string"
+        },
+        "mail_from": {
+            "type": "string"
+        },
+        "rcpt_to": {
+            "type": "string"
+        },
+        "from": {
+            "type": "string"
+        },
+        "subject": {
+            "type": "string"
+        },
+        "size": {
+            "type": "integer"
+        },
+        "attachments": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "index": {
+                        "type": "integer"
+                    },
+                    "filename": {
+                        "type": "string"
+                    },
+                    "content_type": {
+                        "type": "string"
+                    },
+                    "size": {
+                        "type": "integer"
+                    },
+                    "stored": {
+                        "type": "boolean"
+                    }
+                }
+            }
+        },
+        "spam": {
+            "type": "string"
+        },
+        "to": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "cc": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "reply_to": {
+            "type": "string"
+        },
+        "date": {
+            "type": "string"
+        },
+        "message_id_header": {
+            "type": "string"
+        },
+        "text": {
+            "type": "string"
+        },
+        "text_reply_only": {
+            "type": "string"
+        },
+        "html": {
+            "type": "string"
+        },
+        "headers": {
+            "type": "array",
+            "items": {
+                "type": "array",
+                "items": {
+                    "type": "string"
+                }
+            }
+        },
+        "authentication": {
+            "type": "string"
+        }
+    }
+}

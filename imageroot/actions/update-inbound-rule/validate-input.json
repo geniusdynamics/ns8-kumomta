@@ -49,18 +49,21 @@
                 "forward",
                 "relay",
                 "reject",
-                "drop"
+                "drop",
+                "store",
+                "webhook",
+                "parsedmarc"
             ],
-            "description": "forward: to the verified destination; relay: to the inbound route of the domain; reject: answer 550; drop: accept and discard"
+            "description": "forward: to the verified destinations; relay: to the inbound route of the domain; reject: answer 550; drop: accept and discard; store: keep the message in the inbound store; webhook: keep it and post a signed event; parsedmarc: deliver DMARC and TLS reports to ns8-parsedmarc"
         },
         "destinations": {
             "type": "array",
-            "maxItems": 1,
+            "maxItems": 10,
             "items": {
                 "type": "string",
                 "maxLength": 32
             },
-            "description": "forward: id of a forwarding destination (list-destinations)"
+            "description": "forward: ids of 1 to 10 forwarding destinations (list-destinations)"
         },
         "enabled": {
             "type": "boolean",
@@ -80,6 +83,21 @@
             "type": "string",
             "maxLength": 64,
             "description": "Optional tenant of the messages (logs, webhooks)"
+        },
+        "webhook_id": {
+            "type": "string",
+            "maxLength": 32,
+            "description": "webhook: id of an inbound webhook endpoint (list-inbound-webhooks)"
+        },
+        "max_messages": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000,
+            "description": "Messages after which the address disables itself; 0 for no limit"
+        },
+        "reply_through": {
+            "type": "boolean",
+            "description": "forward: masked address. Senders see a reverse alias of reply_domain, and the destinations can answer through it"
         }
     },
     "additionalProperties": false

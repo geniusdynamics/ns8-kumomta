@@ -1,0 +1,25 @@
+#!/usr/bin/env python3
+
+#
+# Copyright (C) 2026 Genius Dynamics
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+# Inbound webhook endpoints (action "webhook" of the address rules) with
+# the status of their latest delivery. Never the signing secret: readers
+# can run it. docs/inbound-api.md
+
+import json
+import sys
+import kumomta_ns8 as kumo
+import kumomta_inbound as inbound
+
+request = {}
+try:
+    request = json.load(sys.stdin) or {}
+except ValueError:
+    pass
+settings = kumo.load_settings()
+last = inbound.last_webhook_status()
+json.dump({"webhooks": [kumo.webhook_view(settings, w, last) for w in settings["inbound_webhooks"]
+                        if "owner" not in request or (w.get("owner") or "") == request["owner"]]}, fp=sys.stdout)

@@ -66,6 +66,7 @@
                         "enum": [
                             "active",
                             "disabled",
+                            "limit_reached",
                             "expired",
                             "unverified"
                         ]
@@ -91,6 +92,21 @@
                                 }
                             }
                         }
+                    },
+                    "webhook_id": {
+                        "type": "string"
+                    },
+                    "max_messages": {
+                        "type": "integer"
+                    },
+                    "message_count": {
+                        "type": "integer"
+                    },
+                    "last_message_at": {
+                        "type": "string"
+                    },
+                    "reply_through": {
+                        "type": "boolean"
                     }
                 }
             }
@@ -99,6 +115,12 @@
             "type": "string"
         },
         "forwarding_enabled": {
+            "type": "boolean"
+        },
+        "reply_domain": {
+            "type": "string"
+        },
+        "reply_through_enabled": {
             "type": "boolean"
         }
     }

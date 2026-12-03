@@ -1,0 +1,44 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Change an inbound webhook endpoint",
+    "$id": "http://nethserver.org/json-schema/task/input/kumomta/update-inbound-webhook",
+    "type": "object",
+    "examples": [
+        {
+            "id": "w1a2b3c4d5e6f",
+            "enabled": false
+        },
+        {
+            "id": "w1a2b3c4d5e6f",
+            "rotate_secret": true
+        }
+    ],
+    "required": [
+        "id"
+    ],
+    "properties": {
+        "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+        },
+        "url": {
+            "type": "string",
+            "minLength": 9,
+            "maxLength": 2048,
+            "pattern": "^https://"
+        },
+        "description": {
+            "type": "string",
+            "maxLength": 256
+        },
+        "enabled": {
+            "type": "boolean"
+        },
+        "rotate_secret": {
+            "type": "boolean",
+            "description": "Generate and return a new signing secret"
+        }
+    },
+    "additionalProperties": false
+}

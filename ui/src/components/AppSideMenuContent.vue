@@ -57,6 +57,41 @@
         <span>{{ $t("delivery.title") }}</span>
       </cv-side-nav-link>
       <cv-side-nav-link
+        @click="goToAppPage(instanceName, 'forwarding')"
+        :class="{ 'current-page': isLinkActive('forwarding') }"
+      >
+        <template v-slot:nav-icon><SendAlt20 /></template>
+        <span>{{ $t("forwarding.title") }}</span>
+      </cv-side-nav-link>
+      <cv-side-nav-link
+        @click="goToAppPage(instanceName, 'addresses')"
+        :class="{ 'current-page': isLinkActive('addresses') }"
+      >
+        <template v-slot:nav-icon><At20 /></template>
+        <span>{{ $t("addresses.title") }}</span>
+      </cv-side-nav-link>
+      <cv-side-nav-link
+        @click="goToAppPage(instanceName, 'destinations')"
+        :class="{ 'current-page': isLinkActive('destinations') }"
+      >
+        <template v-slot:nav-icon><Send20 /></template>
+        <span>{{ $t("destinations.title") }}</span>
+      </cv-side-nav-link>
+      <cv-side-nav-link
+        @click="goToAppPage(instanceName, 'inbound-messages')"
+        :class="{ 'current-page': isLinkActive('inbound-messages') }"
+      >
+        <template v-slot:nav-icon><Archive20 /></template>
+        <span>{{ $t("inbound_messages.title") }}</span>
+      </cv-side-nav-link>
+      <cv-side-nav-link
+        @click="goToAppPage(instanceName, 'webhooks')"
+        :class="{ 'current-page': isLinkActive('webhooks') }"
+      >
+        <template v-slot:nav-icon><Webhook20 /></template>
+        <span>{{ $t("webhooks.title") }}</span>
+      </cv-side-nav-link>
+      <cv-side-nav-link
         @click="goToAppPage(instanceName, 'integrations')"
         :class="{ 'current-page': isLinkActive('integrations') }"
       >
@@ -107,6 +142,11 @@ import Locked20 from "@carbon/icons-vue/es/locked/20";
 import Api20 from "@carbon/icons-vue/es/api/20";
 import Network20 from "@carbon/icons-vue/es/network--3/20";
 import Gauge20 from "@carbon/icons-vue/es/meter/20";
+import SendAlt20 from "@carbon/icons-vue/es/send--alt/20";
+import At20 from "@carbon/icons-vue/es/at/20";
+import Send20 from "@carbon/icons-vue/es/send/20";
+import Archive20 from "@carbon/icons-vue/es/archive/20";
+import Webhook20 from "@carbon/icons-vue/es/webhook/20";
 import { mapState } from "vuex";
 import { QueryParamService, UtilService } from "@nethserver/ns8-ui-lib";
 
@@ -124,6 +164,11 @@ export default {
     Api20,
     Network20,
     Gauge20,
+    SendAlt20,
+    At20,
+    Send20,
+    Archive20,
+    Webhook20,
   },
   mixins: [QueryParamService, UtilService],
   data() {

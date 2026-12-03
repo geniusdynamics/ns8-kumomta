@@ -377,10 +377,13 @@
                             "enum": [
                                 "inject",
                                 "smtp",
-                                "domains"
+                                "domains",
+                                "inbound",
+                                "aliases",
+                                "messages"
                             ]
                         },
-                        "description": "inject: HTTP injection API; smtp: SMTP AUTH; domains: sending domain management API"
+                        "description": "inject: HTTP injection API; smtp: SMTP AUTH; domains: sending domain management API; aliases: address rules and forwarding destinations; messages: stored inbound messages; inbound: inbound webhook endpoints"
                     },
                     "max_message_rate": {
                         "type": "string",
@@ -392,6 +395,18 @@
                         "minimum": 0,
                         "maximum": 1000000,
                         "description": "Sending domains the credential may add through the domain API; 0 for no limit"
+                    },
+                    "max_addresses": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 1000000,
+                        "description": "Address rules the credential may add through the API; 0 for no limit"
+                    },
+                    "max_destinations": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 1000000,
+                        "description": "Forwarding destinations the credential may add through the API; 0 for no limit"
                     }
                 },
                 "additionalProperties": false
@@ -680,6 +695,42 @@
         },
         "rspamd_password_clear": {
             "type": "boolean"
+        },
+        "reply_domain": {
+            "type": "string",
+            "maxLength": 253,
+            "description": "Sending domain of the reverse aliases of the masked addresses: senders see <token>@reply_domain instead of the real destination. Its MX points to this MTA; its DKIM key signs the rewritten messages. Empty disables reply-through. See docs/masked-addresses.md"
+        },
+        "inbound_retention_days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 365,
+            "description": "Days the messages of store, webhook and parsedmarc rules are kept"
+        },
+        "inbound_max_attachment_mb": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "description": "Largest attachment served by the inbound API (larger ones are listed, not served)"
+        },
+        "inbound_spam_check": {
+            "type": "boolean",
+            "description": "Scan inbound mail of the rule domains with the Rspamd worker of rspamd_url: reject spam, never forward messages flagged as spam"
+        },
+        "dmarc_reports_address": {
+            "type": "string",
+            "maxLength": 254,
+            "description": "Address of the rua= tag of the DMARC records suggested for the sending domains, for example dmarc@reports.example.net. Empty: dmarc@<domain>"
+        },
+        "tls_reports_address": {
+            "type": "string",
+            "maxLength": 254,
+            "description": "Address of the TLS-RPT records (_smtp._tls) suggested for the sending domains; empty: no TLS-RPT record"
+        },
+        "parsedmarc_module": {
+            "type": "string",
+            "maxLength": 32,
+            "description": "ns8-parsedmarc instance (module id, list-parsedmarc-modules) that receives the reports of the rules with the parsedmarc action"
         }
     },
     "additionalProperties": false

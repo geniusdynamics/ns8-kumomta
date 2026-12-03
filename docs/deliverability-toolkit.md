@@ -149,7 +149,7 @@ is RFC 8460, MTA-STS RFC 8461.
 | Tool | Role | License |
 |---|---|---|
 | [parsedmarc](https://github.com/domainaware/parsedmarc) | parse RUA, RUF, TLS-RPT; IMAP, Graph, Gmail inputs; OpenSearch, Splunk, Kafka, S3, webhook outputs | Apache-2.0 |
-| [checkdmarc](https://github.com/domainaware/checkdmarc) | validate the published DMARC, SPF, BIMI, MTA-STS, TLS-RPT records | Apache-2.0 |
+| [checkdmarc](https://github.com/domainaware/checkdmarc) | validate the published DMARC, SPF, BIMI, MTA-STS, TLS-RPT records; packaged as [ns8-checkdmarc](https://github.com/geniusdynamics/ns8-checkdmarc) (web frontend, API, scheduled checks of the KumoMTA domains, cluster metrics) | Apache-2.0 |
 | [dmarc-metrics-exporter](https://pypi.org/project/dmarc-metrics-exporter/) | DMARC reports as Prometheus metrics, if no OpenSearch | MIT |
 
 **Where.** Intake in the MTA (this module receives the reports), storage
@@ -662,7 +662,8 @@ view Gmail now shows in Postmaster Tools.
 
 **Checks to automate.**
 
-- Daily, per sending domain: checkdmarc (SPF ≤ 10 lookups and ≤ 2 void
+- Daily, per sending domain (ns8-checkdmarc with this module as a sync
+  source does it, with alerts in the cluster metrics module): checkdmarc (SPF ≤ 10 lookups and ≤ 2 void
   lookups, DMARC present and aligned policy, DKIM key ≥ 1024 bits, BIMI
   and MTA-STS if published), forward-confirmed reverse DNS of every egress
   IP (PTR → name → A/AAAA back to the IP), STARTTLS of the MX.

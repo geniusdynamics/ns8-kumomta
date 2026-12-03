@@ -52,9 +52,12 @@ its administration interface.
   store, traffic shaping automation, DKIM keys, failure modes
 - [docs/sending-ips.md](docs/sending-ips.md): sending IPs, overall and
   per-provider limits per IP
-- [docs/inbound-routing.md](docs/inbound-routing.md): design proposal, not
-  implemented: inbound address rules, forwarding, an inbound email API,
-  masked addresses, and the ns8-parsedmarc integration
+- [docs/forwarding.md](docs/forwarding.md): forwarding mail of domains
+  without mailboxes to verified external inboxes: address rules, SRS,
+  DMARC, ARC, confirmation links
+- [docs/inbound-routing.md](docs/inbound-routing.md): design of inbound
+  routing (forwarding is implemented; the inbound email API, masked
+  addresses and the ns8-parsedmarc integration are proposals)
 
 ## Install
 
@@ -101,6 +104,11 @@ Integration settings: `integrations`, `api_host`, `api_allowlist`,
 `require_verified_domains`, `spf_include`, `bounce_domain`,
 `webhook_signing_secret` (see [docs/api.md](docs/api.md)).
 
+Forwarding settings: `srs_domain`, `forward_arc_domain`,
+`forward_max_received` (see [docs/forwarding.md](docs/forwarding.md)).
+The rules and destinations are not `configure-module` fields: they have
+their own actions.
+
 Other actions:
 
 | Action | Role | Purpose |
@@ -119,6 +127,15 @@ Other actions:
 | `set-peer-access` | admin | grant or revoke an installed peer's access to this instance's DKIM keys and cluster settings |
 | `reveal-dkim-key` | clusterpeer with source approval | DKIM key of a configured domain and selector |
 | `reveal-cluster-settings` | clusterpeer with source approval | cluster store settings, including the password of a manual store |
+| `list-inbound-rules` | reader | forwarding rules of the alias domains, with their state |
+| `add-inbound-rule` | admin | add an address rule: exact, prefix, suffix or catch-all; forward, relay, reject or drop |
+| `update-inbound-rule` | admin | change, enable or disable a rule |
+| `remove-inbound-rule` | admin | remove a rule |
+| `list-destinations` | reader | forwarding destinations and their confirmation status |
+| `add-destination` | admin | add an external address and send its confirmation link |
+| `resend-destination-confirmation` | admin | send a new confirmation link |
+| `confirm-destination` | admin | confirm a destination without the link |
+| `remove-destination` | admin | remove a destination no rule uses |
 
 `configure-module` returns `{"warnings": [...]}`: `cluster_degraded` while
 a clustered instance uses local throttles, `sink_mode_enabled`
@@ -380,3 +397,11 @@ Test the module using the `test-module.sh` script:
     ./test-module.sh <NODE_ADDR> ghcr.io/geniusdynamics/kumomta:latest
 
 The tests are made using [Robot Framework](https://robotframework.org/)
+
+Unit and policy tests run without an NS8 node (Python 3.11+, Docker for the
+policy tests, which start the pinned KumoMTA image):
+
+    pip install cryptography jsonschema dnspython
+    python3 -m unittest discover -s tests -p 'test_*.py' -v
+
+The "Unit and policy tests" workflow runs them on every push.

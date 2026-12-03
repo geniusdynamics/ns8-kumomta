@@ -149,6 +149,15 @@ stored key. [Cluster DKIM setup](cluster.md#dkim-keys-in-a-cluster)
 `status`: `pending`, `verified` or `failed`; see
 [domains-and-dkim.md](domains-and-dkim.md).
 
+### Destination confirmation
+
+`GET /api/v1/confirm-destination/<token>` and `POST` on the same path,
+**without authentication** and outside `api_allowlist`: the link sent to a
+new forwarding destination ([forwarding.md](forwarding.md)). GET answers an
+HTML page with a Confirm button; the POST of that button confirms the
+destination. 404 for an unknown, used or expired token; 429 over 30
+requests per minute per client.
+
 ### SMTP
 
 Submission listener (default port 587), STARTTLS then `AUTH PLAIN` with a
@@ -178,6 +187,8 @@ secrets.
 | `reveal-cluster-settings` | approved clusterpeer | | cluster store settings and the manual store password, see [cluster.md](cluster.md) |
 | `get-queue-status` | reader | | queue and delivery counters |
 | `list-recent-events` | reader | `{"types", "limit", "segments"}` | recent log records |
+| `list-inbound-rules`, `add-inbound-rule`, `update-inbound-rule`, `remove-inbound-rule` | reader / admin | see [forwarding.md](forwarding.md#actions) | rules of the forwarding |
+| `list-destinations`, `add-destination`, `resend-destination-confirmation`, `confirm-destination`, `remove-destination` | reader / admin | see [forwarding.md](forwarding.md#actions) | forwarding destinations |
 
 Integration credentials and the API host name are `configure-module`
 settings:

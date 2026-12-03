@@ -66,6 +66,12 @@ traffic and review the [sending platform responsibilities](docs/platform-respons
   that hide the real inbox, with replies through the masked address
 - [docs/parsedmarc.md](docs/parsedmarc.md): DMARC and TLS reports handed to
   ns8-parsedmarc, report addresses in the DNS records, tenant domain sync
+- [docs/deliverability-monitoring.md](docs/deliverability-monitoring.md):
+  design of the reputation monitoring of the module (Microsoft SNDS and
+  JMRP, Gmail Postmaster, blocklists, alerts)
+- [docs/deliverability-toolkit.md](docs/deliverability-toolkit.md): how to
+  build a full deliverability suite feature by feature: sources, programs,
+  tools, libraries, automation, and what belongs in the customer portal
 - [docs/inbound-routing.md](docs/inbound-routing.md): design of inbound
   routing, and its implementation status
 

@@ -361,15 +361,245 @@ contact addresses (it knows the content).
 
 ## 9. Gmail: Postmaster Tools
 
-*See the [research notes](#91-postmaster-tools-details) below.*
+**What it is.** Google's daily data for a sending domain: spam rate
+reported by users, SPF/DKIM/DMARC pass rates, TLS rates, delivery errors
+with reasons, feedback loop spam rates, and a compliance status against the
+sender requirements.
+
+**The API changed in 2026.** The v1 API (`trafficStats`, with domain and IP
+reputation HIGH/MEDIUM/LOW/BAD) no longer answers; the v2 API is live and
+has **no domain or IP reputation at all**. Reputation now shows only as
+delivery error reasons (`low_ip_reputation`, `low_domain_reputation`,
+`ip_in_rbls`) and in the compliance verdicts
+([Google: v2 and deprecation](https://support.google.com/mail/answer/16594218),
+[REST reference](https://developers.google.com/workspace/gmail/postmaster/reference/rest)).
+
+**v2 API.** Base `https://gmailpostmastertools.googleapis.com`.
+
+| Method | HTTP | Scope |
+|---|---|---|
+| list / get domains | `GET /v2/domains`, `GET /v2/domains/{domain}` | `postmaster.domain` |
+| create, verify, verification token | `POST /v2/domains`, `POST /v2/domains/{d}:verify` (TXT or CNAME), `GET /v2/domains/{d}/verificationToken` | `postmaster.domain` (developer preview) |
+| users of a domain | `/v2/domains/{d}/users[/{email}]`, permissions `READER`, `ADMIN`, `OWNER` | `postmaster.user` (developer preview) |
+| compliance status | `GET /v2/domains/{d}/complianceStatus` | `postmaster.traffic.readonly` |
+| statistics | `POST /v2/domains/{d}/domainStats:query`, `POST /v2/domainStats:batchQuery` (up to 100 queries) | `postmaster.traffic.readonly` |
+
+Statistics query: a date range or list, metric definitions, `DAILY` or
+`OVERALL` aggregation. Metrics:
+
+| Metric | Filter |
+|---|---|
+| `SPAM_RATE` | — |
+| `AUTH_SUCCESS_RATE` | `auth_type = "spf" \| "dkim" \| "dmarc"` |
+| `TLS_ENCRYPTION_RATE`, `TLS_ENCRYPTION_MESSAGE_COUNT` | `traffic_direction = "inbound" \| "outbound"` |
+| `DELIVERY_ERROR_RATE`, `DELIVERY_ERROR_COUNT` | `error_type = "reject" \| "temp_fail"`, `error_reason` (reject: `bad_attachment`, `bad_or_missing_ptr_record`, `ip_in_rbls`, `low_domain_reputation`, `low_ip_reputation`, `spammy_content`, `stamp_policy_error`, `other`; temp_fail: `anomalous_traffic_pattern`, `other`) |
+| `FEEDBACK_LOOP_ID`, `FEEDBACK_LOOP_SPAM_RATE` | `feedback_loop_id` (the `Feedback-ID` header values) |
+
+Compliance status: one row per requirement (`SPF`, `DKIM`, `SPF_AND_DKIM`,
+`DMARC_POLICY`, `DMARC_ALIGNMENT`, `MESSAGE_FORMATTING`, `DNS_RECORDS`,
+`ENCRYPTION`, `USER_REPORTED_SPAM_RATE`, `ONE_CLICK_UNSUBSCRIBE`,
+`HONOR_UNSUBSCRIBE`), each `COMPLIANT` or `NEEDS_WORK`, with verdict reasons
+for unsubscribe handling and a deliverability status (developer preview).
+
+**Access.**
+
+- OAuth 2.0 as a user only: service accounts are not documented. Use an
+  OAuth client of type *Desktop app* (Google's own quickstart does),
+  **published**: a client left in "Testing" gets refresh tokens that expire
+  after 7 days; refresh tokens also die after 6 months unused
+  ([Google OAuth](https://developers.google.com/identity/protocols/oauth2)).
+- The domain must be verified in Postmaster Tools (DNS TXT or CNAME), and
+  the account that pulls the data must be a user of it. Two models:
+  - **platform account**: the platform's monitoring Google account is the
+    owner (platform domains), or each customer adds it as `READER` of their
+    domain (one consent, one token for everything);
+  - **customer account**: each customer signs in with Google from the
+    portal and the portal keeps their refresh token.
+- Statistics are keyed on the DKIM `d=` domain or the return path domain;
+  spam rate counts DKIM-authenticated mail. Data appears within about 24
+  hours; compliance is a multi-day rolling average; low-volume days have
+  no data (no published threshold). Use a `Feedback-ID` header
+  (`campaign:customer:mailtype:sender`) to get per-campaign spam rates.
+
+**Automation.** Once a day per domain: one `batchQuery` for the previous
+days (re-read the last 3 days: late data) and one `complianceStatus`;
+store as daily gauges (`gmail_spam_rate{domain}`, `gmail_auth_rate{domain,
+type}`, `gmail_delivery_error_rate{domain,type,reason}`,
+`gmail_compliance{domain,requirement}`); alert on spam rate > 0.1 %
+(warning) and > 0.3 % (critical), on any `NEEDS_WORK`, on rejects with a
+reputation reason. Python: `google-api-python-client` + `google-auth`
+(Apache-2.0).
+
+**Where.** MTA for the platform's own domains (bounce and return path
+domains, shared sending domains); portal for customer-owned domains with a
+customer consent.
 
 ## 10. Microsoft: SNDS and JMRP
 
-*See the [research notes](#101-snds-and-jmrp-details) below.*
+**What it is.** Microsoft's data about IPs sending to Outlook.com, Hotmail
+and Live: per IP and day, volume, a filter verdict, a complaint rate, and
+whether the IP is blocked; plus JMRP, a feedback loop of messages marked as
+junk.
+
+### 10.1 What changed in 2026
+
+| Date | Change |
+|---|---|
+| Dec. 2025 – Mar. 2026 | approving network access requires sign-in; JMRP standardized on ARF; complaint samples discontinued |
+| 30 Apr. 2026 | announced: a REST API with the portal login; report columns to change with a new data model; automated links expiring after 30 days; time zones in UTC |
+| 8 Jun. 2026 | portal moved to `https://substrate.office.com/ip-domain-management-snds/snds` (`aka.ms/snds`); old `sendersupport.olc.protection.outlook.com/snds/...` links deprecated on 22 June and now redirect without CSV |
+| 22 Jul. 2026 | trap hit counts removed from the data report |
+| 22 Sep. 2026 | network access is indefinite: no periodic reattestation (the FAQ still mentions 10 months) |
+
+Sources: the [SNDS portal](https://substrate.office.com/ip-domain-management-snds/snds)
+and its [FAQ](https://substrate.office.com/ip-domain-management-snds/SNDS/FAQ);
+Microsoft's banners as archived in
+[this mirror](https://github.com/azumakuniyuki/feb-2024-no-auth-no-entry/tree/HEAD/microsoft-smart-network-data-service/html);
+[Spam Resource](https://www.spamresource.com/2026/06/snds-and-jmrp-in-transition.html);
+[Postmastery](https://www.postmastery.com/the-first-big-snds-update-in-years-what-changed-and-why-it-matters/) *(vendor)*.
+
+### 10.2 Registering IPs
+
+Sign in with a Microsoft account, **Request Access** with an IP, a range or
+an **ASN**, choose an authorization address, and click the emailed link
+while signed in. Addresses offered: `postmaster@` and `abuse@` the common
+domain of the reverse DNS names (ranges up to /23), the e-mail addresses of
+the RDAP allocation record, or of the ASN record (ASN approval covers every
+prefix the ASN announces). So: **the PTR domain of each sending IP must
+receive mail at `postmaster@` or `abuse@`**, or the hosting provider
+delegates. Another user's access is revoked by "Request reauthorization"
+(7 days to re-verify).
+
+### 10.3 Getting the data automatically
+
+**A. REST API (recommended).** Not documented by Microsoft; known from its
+announcement ("authentication will be provided through the same login users
+use to access the SNDS portal"), from open-source clients and from probes:
+
+| | |
+|---|---|
+| Base | `https://substrate.office.com/ip-domain-management-snds` |
+| IP data | `GET /api/report/data`, `GET /api/report/data/{yyyy-MM-dd}`, `GET /api/report/data/{yyyy-MM-dd}/{IPv4}` |
+| IP status | `GET /api/report/status/ip` |
+| Response | the same CSV as the export, without header row |
+| Auth | Microsoft identity platform v2, `consumers` tenant, the portal's public client `a53a6cc1-a1cd-46f7-a4aa-281cdabec33c`, scope `a53a6cc1-a1cd-46f7-a4aa-281cdabec33c/.default offline_access openid profile`, authorization code with PKCE and a `http://localhost:<port>` redirect; no client secret |
+| Not possible | device code flow (the client is not marked as mobile: `AADSTS70002`), client credentials (no confidential client; the data belongs to a personal account) |
+| Tokens | refresh tokens of non-SPA clients last 90 days and roll on each use ([Microsoft](https://learn.microsoft.com/en-us/entra/identity-platform/refresh-tokens)); read `expires_in` from each response rather than assuming 8 hours |
+
+The headless pattern (used by monitoring services today): the administrator
+opens the authorization URL in any browser and signs in; the browser lands
+on an unreachable `http://localhost/?code=...` page; the administrator pastes
+that URL into the server, which exchanges the code and the PKCE verifier for
+tokens and keeps refreshing them daily. Re-consent is needed only if the
+refresh chain breaks (`invalid_grant`). Risk: an undocumented API on
+Microsoft's own client id, which can change without notice.
+
+Open-source clients to learn from: [optipub/outlook-snds-mcp](https://github.com/optipub/outlook-snds-mcp)
+(OAuth flow, endpoints), [easymailing SNDS skill](https://github.com/easymailing/easymailing-skills/tree/HEAD/skills/snds)
+(CSV format, key links), [sndslib](https://github.com/undersfx/sndslib)
+(legacy format).
+
+**B. Automated Data Access links (fallback).** Enabled on the portal's
+Automated Data Access page; the key (a GUID) is the only credential, and
+the data is identical to the CSV export. Since June 2026 **the link expires
+after 30 days**: renew it by disabling and re-enabling access while signed
+in (no API). The working form is almost certainly
+`.../snds/DataKey?key=<GUID>[&Date=MMDDYY]` and `.../snds/IpStatusKey?key=<GUID>`:
+copy the exact URL from the portal. **An expired key and "no data" both
+answer 404**, so a monitor must track the key's age and never read 404 as
+"clean".
+
+**Timing.** Microsoft aggregates the previous day starting around midnight
+Pacific, which takes a couple of hours; data is kept 90 days; activity
+times are Pacific; IP status covers the last 24 hours. Poll once a day after
+11:00 UTC. Polling more often (as some blog posts suggest) only repeats the
+same data.
+
+### 10.4 Data formats
+
+**IP data** (13 positional columns, no header; Microsoft announced column
+changes: validate against a real export):
+
+| # | Field | Meaning, thresholds |
+|---|---|---|
+| 1 | IP address | no data for IPs under ~100 messages that day |
+| 2, 3 | activity start, end | first and last active hour, `M/D/YYYY h:mm AM/PM`, Pacific |
+| 4 | RCPT commands | RCPT − recipients should stay under 10 % |
+| 5 | DATA commands | |
+| 6 | message recipients | a large gap with RCPT means stale lists |
+| 7 | filter result | `GREEN` (< 10 % of recipients judged spam), `YELLOW` (10–90 %), `RED` (> 90 %) |
+| 8 | complaint rate | `< 0.1%`, `0.1% - 1%`, `> 1%`; complaints ÷ recipients of the day, can exceed 100 %; Microsoft's target: under 0.3 % |
+| 9, 10 | trap message period | empty since 22 July 2026 |
+| 11 | trap hits | removed 22 July 2026: optional, never report 0 |
+| 12, 13 | sample HELO, sample MAIL FROM | often empty |
+
+**IP status**: per range, `Blocked` (consistent refusal), `Bot` (bot-like
+behaviour), `Junked` (being junked, block to follow). The legacy columns
+were first IP, last IP, blocked flag, reason; the new columns are not
+documented yet, and an empty status answers 404.
+
+### 10.5 JMRP
+
+Enroll from the SNDS portal (JMRP page); reports start within about 72
+hours, to any address you set (for example `fbl@<bounce domain>`). Since
+2026: only IPs covered by your SNDS network access (feeds not linked to an
+SNDS account were deleted), **ARF with the original headers plus
+Authentication-Results and Received-SPF, no body, and addresses redacted**.
+Correlate complaints on the Message-ID or on an opaque per-recipient header
+the MTA adds and signs, never on the recipient address. Add new IPs to JMRP
+when they are added to the pool.
+
+### 10.6 Delisting and Microsoft codes
+
+| Code | Meaning |
+|---|---|
+| `550 5.7.1 ... S3140` / `S3150` | IP or range on Outlook.com's block list |
+| `421 RP-001`, `RP-002`, `RP-003` | rate or connection limits tied to reputation |
+| `550 SC-001` / `SC-002` / `SC-003` / `SC-004` | content or reputation / namespace mining / open proxy / complaints (enroll in JMRP) |
+| `550 DY-001`, `DY-002` | dynamic IP / compromised host |
+| `451 4.7.650` | rate limited for IP reputation |
+| `550 5.7.515` | domain below the authentication required for high-volume senders |
+
+Outlook.com delisting: the Sender Support form
+`https://go.microsoft.com/fwlink/?LinkID=614866` (linked from the SNDS
+pages). Microsoft 365 tenants are a different system: `https://sender.office.com`
+for 5.7.606–649, `delist@microsoft.com` for 5.7.511
+([Microsoft Learn](https://learn.microsoft.com/en-us/defender-office-365/external-senders-use-the-delist-portal-to-unblock-yourself)).
+Outlook.com policies: at most 500 simultaneous connections, valid reverse
+DNS, no retry after a 5xx
+([policies](https://substrate.office.com/ip-domain-management-snds/Postmaster/Policies),
+[troubleshooting](https://substrate.office.com/ip-domain-management-snds/Postmaster/Troubleshooting)).
+
+**Where.** MTA: SNDS describes this module's IPs and JMRP reports come to
+its bounce domain. The portal only displays.
 
 ## 11. Yahoo, AOL and other providers
 
-*See [section 11 details](#111-yahoo-aol-and-other-provider-details).*
+| Provider | Program | Machine-readable data | Automation |
+|---|---|---|---|
+| Yahoo, AOL | [Sender Hub](https://senders.yahooinc.com/): Complaint Feedback Loop (CFL) per DKIM `d=` domain (sender profile, domain verification, enrollment) | ARF with full headers to an address you verify | intake as ARF (this module logs `Feedback` records) |
+| Yahoo | Sender Hub Insights (Oct. 2025): delivered volume and complaint rate per DKIM domain | **no API** | manual check, document for customers |
+| Yahoo | [Performance Feeds](https://senders.yahooinc.com/email-deliverability-performance-feeds/): hourly placement feed (Avro) | on application | only for large senders |
+| Comcast, Fastmail (and others) | [Validity Universal FBL](https://fbl.validity.com) *(vendor)* | free tier: aggregate only; individual ARF reports paid | intake as ARF if bought |
+| Mail.ru | Postmaster: ARF FBL; a documented statistics API (unverified in 2026) | ARF; API with OAuth tokens | intake as ARF |
+| Yandex | Postmaster ("Post Office") API: `stat-list`, `stat-bad` with a Yandex OAuth app (unverified in 2026) | API | optional pull |
+| Seznam | postmaster contact | none found | — |
+
+Yahoo requirements match Gmail's (section 13), and Yahoo states
+unsubscribes must be honored **within 2 days**
+([best practices](https://senders.yahooinc.com/best-practices/)).
+
+Other reputation lookups:
+
+| Source | Access | Terms |
+|---|---|---|
+| Validity Sender Score *(vendor)* | DNS `<reversed-ip>.score.senderscore.com` → `127.0.4.<0–100>` | anonymous DNS limited to 10,000 queries per 30 days; `127.255.255.255` = over quota, not a score |
+| Spamhaus Intelligence API | `https://api.spamhaus.org`, bearer token | free developer licence 5,000 queries/month for 6 months, not commercial |
+| Cisco Talos, Proofpoint | web lookup only | no public API: do not scrape; detect their blocks from bounce text |
+
+Each feedback loop is enrolled per DKIM domain or per IP by whoever controls
+it: for customer domains, the customer enrolls (the portal documents the
+steps and gives them the FBL address of this module).
 
 ## 12. Bounce classification and provider error codes
 

@@ -11,6 +11,7 @@ Vault KV version 2 store instead of local files.
 | Smarthost password | `state/secrets/smarthost_password` (0600) | `<mount>/<path>/smarthost` |
 | Webhook bearer token | `state/secrets/webhook_token` (0600) | `<mount>/<path>/webhook` |
 | Password of a manual cluster throttle store | `state/secrets/cluster_redis_password` (0600) | `<mount>/<path>/cluster_redis`, shared by the instances using the same path ([cluster.md](cluster.md)) |
+| Event streaming passwords granted by ns8-nats and ns8-kafka | `state/secrets/events_nats_password`, `state/secrets/events_kafka_password` (0600) | `<mount>/<path>/events_nats`, `<mount>/<path>/events_kafka`; granted again, not copied, when OpenBao is turned off or its path changes ([events.md](events.md)) |
 
 Each OpenBao secret holds the value in the field named by `vault_key`
 (`key` when empty). `VAULT_ADDR` and `VAULT_TOKEN` are stored in

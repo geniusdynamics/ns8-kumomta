@@ -101,6 +101,12 @@ settings["sending_ips"] = [{
     } for rule in (ip.get("providers") or [])],
 } for ip in settings["sending_ips"]]
 
+# Event streaming (docs/events.md): the credentials are granted by 27events
+settings["events_nats_types"] = [t for t in kumo.WEBHOOK_RECORD_TYPES if t in settings["events_nats_types"]]
+settings["events_kafka_topic"] = settings["events_kafka_topic"].strip()
+for key in ("events_nats_max_age_hours", "events_kafka_retention_hours"):
+    settings[key] = int(settings[key])
+
 os.makedirs(kumo.SECRETS_DIR, mode=0o700, exist_ok=True)
 kumo.ensure_api_credentials()
 

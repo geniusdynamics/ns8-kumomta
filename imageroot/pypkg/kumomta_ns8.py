@@ -190,6 +190,19 @@ DEFAULTS = {
     # Write the DNS records of the sending domains through ns8-dnshelper
     # (bin/publish-dns-records, dns-records.timer)
     "dns_publish": False,
+    # Event streaming of the log records (docs/events.md, kumomta_events):
+    # off, nimble (ns8-nats) or ultimate (ns8-nats and ns8-kafka). Empty
+    # events_nats_types: every type (nimble), the real-time triggers
+    # (ultimate). bridged: the NATS stream is copied to Kafka by ns8-kafka,
+    # this module holds no Kafka credentials
+    "events_mode": "off",
+    "events_nats": "",
+    "events_nats_types": [],
+    "events_nats_max_age_hours": 168,
+    "events_kafka": "",
+    "events_kafka_mode": "bridged",
+    "events_kafka_topic": "kumomta.logs",
+    "events_kafka_retention_hours": 720,
 }
 
 # Settings managed by their own actions (and later the HTTPS API), never by
@@ -2707,6 +2720,11 @@ def init_settings(settings):
     # the last cluster evaluation (configure-module, health check). KumoMTA
     # reads both in its init event only. Absent for a standalone instance
     # without TSA: its policy does not change.
+    # Log hooks of the event streaming (configured in pre_init): absent
+    # while it is off, so that the policy does not change
+    sinks = kumomta_events.init_flags(settings)
+    if any(sinks.values()):
+        init["events"] = sinks
     cluster = read_cluster_state()
     if cluster.get("mode") == "shared" and cluster.get("redis"):
         store = cluster["redis"]
@@ -2795,6 +2813,8 @@ def render(settings, template_path=None):
             keys["cluster_redis_password"] = keysource(settings, "cluster_redis", CLUSTER_PASSWORD)
         elif read_secret(CLUSTER_PASSWORD):
             keys["cluster_redis_password"] = f"{C_SECRETS}/{CLUSTER_PASSWORD}"
+    # Passwords granted by ns8-nats and ns8-kafka (a 0600 file, or OpenBao)
+    keys.update(kumomta_events.policy_keys(settings))
     generated = (
         "-- Settings read only at startup (a change restarts kumod)\n"
         f"local INIT = {lua_value(init)}\n\n"
@@ -2919,6 +2939,12 @@ def render(settings, template_path=None):
         "token": bool(settings.get("webhook_token_set")),
         "signing": bool(settings.get("webhook_signing_secret_set")),
     }, header=head)
+
+    # Event streaming: endpoints and user names of the sinks (no secrets);
+    # a new grant applies with an epoch bump, the generation tells the
+    # cached connections of kumod to reconnect
+    files["events.toml"] = toml_dumps(kumomta_events.policy_toml(settings), header=head + (
+        "\nEvent streaming of the log records (docs/events.md): NATS JetStream and Kafka sinks."))
 
     files["submission-guard.toml"] = toml_dumps({
         "version": 1,
@@ -3091,3 +3117,8 @@ def configure_payload(settings):
     data["integrations"] = [{key: i[key] for key in integration_fields if key in i}
                             for i in settings["integrations"]]
     return data
+
+
+# Event streaming of the log records. kumomta_events imports this module:
+# the import stays at the end, once every name above exists.
+import kumomta_events  # noqa: E402

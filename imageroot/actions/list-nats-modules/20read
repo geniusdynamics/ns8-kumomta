@@ -1,0 +1,21 @@
+#!/usr/bin/env python3
+
+#
+# Copyright (C) 2026 Genius Dynamics
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+# ns8-nats instances of the cluster (service records module/<id>/srv/tcp/nats),
+# for the events_nats setting (docs/events.md). No secrets: readers of the
+# module can run this action.
+
+import json
+import sys
+import kumomta_ns8 as kumo
+
+try:
+    modules = kumo.kumomta_events.provider_list("nats")
+except Exception as ex:
+    print(kumo.agent.SD_WARNING + f"Cannot read the nats service records: {ex}", file=sys.stderr)
+    modules = []
+json.dump({"modules": modules}, fp=sys.stdout)

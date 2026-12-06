@@ -360,6 +360,203 @@ if INIT.webhook then
   }
 end
 
+-- Event streaming (docs/events.md): the log records go to NATS JetStream
+-- (ns8_nats) and Kafka (ns8_kafka), each through its own log hook, i.e.
+-- its own spooled queue <name>.log_hook. A failed publish is a transient
+-- failure (kumo.reject 4xx or a Lua error): the record stays spooled and is
+-- retried, so an outage of the broker never loses records nor blocks mail.
+-- INIT.events says which hooks exist (read at startup); events.toml holds
+-- the endpoints, user names and record types (applied live), KEYS the
+-- passwords granted by the providers. The local disk logs are independent.
+local function events_data(sink)
+  return policy_data('events.toml')[sink] or {}
+end
+
+-- One connection per Lua context, opened on first use (or in the init
+-- event) and reused by every queue connection of that context. A new
+-- grant (generation) or an epoch bump replaces it.
+local events_clients = {}
+
+local function events_cached(sink, cfg)
+  local cached = events_clients[sink]
+  if cached and cached.generation == cfg.generation then
+    return cached.client
+  end
+  if cached then
+    events_clients[sink] = nil
+    pcall(function()
+      cached.client:close()
+    end)
+  end
+  return nil
+end
+
+local function nats_client()
+  local cfg = events_data 'nats'
+  local client = events_cached('nats', cfg)
+  if client then
+    return client, cfg
+  end
+  if not cfg.ready or not KEYS.events_nats_password or #(cfg.servers or {}) == 0 then
+    kumo.reject(451, 'ns8: no NATS credentials yet (grant-client of ns8-nats)')
+  end
+  client = kumo.nats.connect {
+    servers = cfg.servers,
+    name = cfg.client_name,
+    auth = {
+      username = { key_data = cfg.username },
+      password = KEYS.events_nats_password,
+    },
+    tls_required = cfg.tls or false,
+    connection_timeout = '5 seconds',
+    request_timeout = '10 seconds',
+  }
+  events_clients.nats = { generation = cfg.generation, client = client }
+  return client, cfg
+end
+
+local function kafka_producer()
+  local cfg = events_data 'kafka'
+  local producer = events_cached('kafka', cfg)
+  if producer then
+    return producer, cfg
+  end
+  if not cfg.ready or not KEYS.events_kafka_password or (cfg.bootstrap_servers or '') == '' then
+    kumo.reject(451, 'ns8: no Kafka credentials yet (grant-client of ns8-kafka)')
+  end
+  producer = kumo.kafka.build_producer {
+    ['bootstrap.servers'] = cfg.bootstrap_servers,
+    ['client.id'] = cfg.client_id,
+    ['security.protocol'] = cfg.security_protocol,
+    ['sasl.mechanism'] = cfg.sasl_mechanism,
+    ['sasl.username'] = cfg.username,
+    ['sasl.password'] = kumo.secrets.load(KEYS.events_kafka_password),
+    ['compression.type'] = cfg.compression or 'lz4',
+    ['linger.ms'] = '50',
+    ['enable.idempotence'] = 'true',
+  }
+  events_clients.kafka = { generation = cfg.generation, client = producer }
+  return producer, cfg
+end
+
+local function log_record_of(message)
+  return message:get_meta 'log_record' or {}
+end
+
+-- Kafka key: the spool id of the message, so that every record of a
+-- message lands in the same partition, in order
+local function record_key(record)
+  return record.id or ''
+end
+
+if INIT.events and INIT.events.nats then
+  log_hooks:new {
+    name = 'ns8_nats',
+    log_parameters = {
+      headers = { 'Subject', 'Message-ID' },
+      meta = { 'tenant', 'campaign', 'extra', 'x_message_ref', 'inbound_rule' },
+      back_pressure = 128000,
+    },
+    queue_config = {
+      retry_interval = '1m',
+      max_retry_interval = '5m',
+      max_age = '3 days',
+    },
+    filter = function(msg, hook_name)
+      local cfg = events_data 'nats'
+      if cfg.all_types then
+        return false
+      end
+      local record = msg:get_meta 'log_record'
+      -- true: filtered out
+      return not (record and (cfg.types or {})[record.type])
+    end,
+    constructor = function(domain, tenant, campaign)
+      local connection = {}
+      function connection:send(message)
+        local client, cfg = nats_client()
+        local record = log_record_of(message)
+        local payload = message:get_data()
+        local ok, ack = pcall(function()
+          return client:publish {
+            subject = cfg.subject_prefix .. '.' .. string.lower(record.type or 'unknown'),
+            payload = payload,
+            headers = {
+              -- JetStream drops a retried record it already stored
+              ['Nats-Msg-Id'] = kumo.digest.sha256(payload).hex,
+              ['Kumo-Record-Type'] = record.type or '',
+              ['Kumo-Message-Id'] = record_key(record),
+            },
+            await_ack = true,
+          }
+        end)
+        if not ok then
+          kumo.reject(451, 'ns8: NATS publish failed: ' .. tostring(ack))
+        end
+        return string.format('250 %s seq %s', ack.stream or '', tostring(ack.sequence))
+      end
+      function connection:close() end
+      return connection
+    end,
+  }
+end
+
+if INIT.events and INIT.events.kafka then
+  log_hooks:new {
+    name = 'ns8_kafka',
+    log_parameters = {
+      headers = { 'Subject', 'Message-ID' },
+      meta = { 'tenant', 'campaign', 'extra', 'x_message_ref', 'inbound_rule' },
+      back_pressure = 128000,
+    },
+    queue_config = {
+      retry_interval = '1m',
+      max_retry_interval = '5m',
+      max_age = '3 days',
+    },
+    -- The full stream: every record type, in batches
+    batch_size = 100,
+    constructor = function(domain, tenant, campaign)
+      local connection = {}
+      function connection:send_batch(messages)
+        local producer, cfg = kafka_producer()
+        local batch = {}
+        for _, message in ipairs(messages) do
+          local record = log_record_of(message)
+          table.insert(batch, {
+            topic = cfg.topic,
+            payload = message:get_data(),
+            key = record_key(record),
+            headers = { ['kumo-record-type'] = record.type or '' },
+            timeout = '30 seconds',
+          })
+        end
+        local ok, failed, errors = pcall(function()
+          return producer:send_batch(batch)
+        end)
+        if not ok then
+          kumo.reject(451, 'ns8: Kafka produce failed: ' .. tostring(failed))
+        end
+        if #failed > 0 then
+          -- Retry the whole batch: Kafka consumers see at-least-once
+          kumo.reject(
+            451,
+            string.format(
+              'ns8: Kafka produce failed for %d of %d records: %s',
+              #failed,
+              #batch,
+              tostring(errors[1])
+            )
+          )
+        end
+        return string.format('250 %d records to %s', #batch, cfg.topic)
+      end
+      function connection:close() end
+      return connection
+    end,
+  }
+end
+
 kumo.on('init', function()
   -- LocalDisk is the KumoMTA default: one file per message
   kumo.define_spool {
@@ -432,6 +629,16 @@ kumo.on('init', function()
     POLICY .. '/*.{lua,toml}',
     SECRETS .. '/*.toml',
   }
+
+  -- Event streaming: connect to NATS now, so that a wrong endpoint or
+  -- credential shows in the log at startup. Never fatal: the records stay
+  -- spooled until the broker answers.
+  if INIT.events and INIT.events.nats then
+    local ok, err = pcall(nats_client)
+    if not ok then
+      kumo.log_warn(string.format('ns8: NATS event sink not connected yet: %s', tostring(err)))
+    end
+  end
 end)
 
 -- HTTP API authorization: acl.toml replaces the product default ACL, so
@@ -1531,10 +1738,11 @@ end)
 -- inbound routes and the smarthost
 -- Overall limits of a sending IP (egress source), all destinations
 -- together: named limits, shared through the throttle store of a cluster.
--- Only real mail destinations count (not the TSA and webhook log hooks).
+-- Only real mail destinations count (not the TSA, webhook and event
+-- streaming log hooks).
 local function add_ip_limits(params, domain, egress_source)
   if not string.find(domain, '.', 1, true) or string.sub(domain, -12) == '.tsa.kumomta'
-    or string.sub(domain, -12) == '.ns8.kumomta' then
+    or string.sub(domain, -12) == '.ns8.kumomta' or string.sub(domain, -9) == '.log_hook' then
     return
   end
   local limits = (policy_data('ip_limits.toml').source or {})[egress_source]

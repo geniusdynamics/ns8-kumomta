@@ -196,7 +196,7 @@ def validation_errors(settings, current, records=None):
             errors.append((field, "", "required"))
             continue
         if not kumo.MODULE_ID_RE.match(provider):
-            errors.append((field, provider, "invalid_module"))
+            errors.append((field, provider, "invalid_instance"))
             continue
         turned_on = current.get("events_mode") == "off" or (
             sink == "kafka" and current.get("events_mode") != "ultimate")

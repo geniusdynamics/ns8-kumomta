@@ -841,8 +841,11 @@ Check if event streaming is off by default
     Should Not Be True    ${config}[events_status][kafka][enabled]
     ${status} =    Run action    get-queue-status
     Should Be Empty    ${status}[event_sinks]
-    ${output}  ${rc} =    State file    cat kumomta/init.lua
-    Should Not Contain    ${output}    ns8_nats
+    # No sink in the rendered data: the hooks of init.lua stay undeclared
+    ${output}  ${rc} =    State file    cat kumomta/events.toml
+    Should Be Equal As Integers    ${rc}  0    ${output}
+    Should Not Contain    ${output}    "nats"
+    Should Not Contain    ${output}    "kafka"
 
 Check if the ns8-nats and ns8-kafka instances are listed
     ${result} =    Run action    list-nats-modules

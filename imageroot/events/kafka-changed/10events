@@ -1,0 +1,24 @@
+#!/usr/bin/env python3
+
+#
+# Copyright (C) 2026 Genius Dynamics
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+# The service record of an ns8-kafka instance changed (docs/events.md).
+# When it is the event sink of this instance and its endpoint moved, or the
+# credentials are missing, get them again from its grant-client action and
+# apply the policy live (configuration epoch bump, no restart). The
+# provider fires service-kafka-changed or kafka-changed: both are handled.
+
+import json
+import sys
+import kumomta_ns8 as kumo
+
+event = json.load(sys.stdin)
+if not kumo.load_settings()["hostname"]:
+    sys.exit(0)  # not configured yet
+with kumo.settings_lock():
+    changed = kumo.kumomta_events.provider_event("kafka", event)
+if changed:
+    kumo.apply_policy()

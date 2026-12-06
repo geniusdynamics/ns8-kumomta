@@ -370,6 +370,11 @@ if settings["cluster_store"] == "valkey" and not kumo.clustered(current):
     if not vpn_address:
         error("cluster_store", settings["cluster_store"], "no_cluster_address")
 
+# Event streaming (docs/events.md): ns8-nats and ns8-kafka instances of
+# the service records
+for field, value, code in kumo.kumomta_events.validation_errors(settings, current):
+    error(field, value, code)
+
 if errors:
     agent.set_status('validation-failed')
     json.dump(errors, fp=sys.stdout)

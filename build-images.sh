@@ -56,8 +56,11 @@ buildah add "${container}" ui/dist /ui
 #   instances copy each other's cluster settings (reveal-cluster-settings),
 #   valkey@any:valkeyclient gets client credentials from ns8-valkey
 #   (grant-client)
+# - event streaming (docs/events.md): nats@any:natsclient and
+#   kafka@any:kafkaclient get client credentials from ns8-nats and
+#   ns8-kafka (grant-client, revoke-client)
 buildah config --entrypoint=/ \
-    --label="org.nethserver.authorizations=dnshelper@cluster:dnswriter traefik@node:fulladm node:fwadm,portsadm kumomta@any:clusterpeer valkey@any:valkeyclient openbao@any:secretsclient parsedmarc@any:reportimporter" \
+    --label="org.nethserver.authorizations=dnshelper@cluster:dnswriter traefik@node:fulladm node:fwadm,portsadm kumomta@any:clusterpeer valkey@any:valkeyclient openbao@any:secretsclient parsedmarc@any:reportimporter nats@any:natsclient kafka@any:kafkaclient" \
     --label="org.nethserver.tcp-ports-demand=3" \
     --label="org.nethserver.rootfull=0" \
     --label="org.nethserver.min-core=3.20.1" \

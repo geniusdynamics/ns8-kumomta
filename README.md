@@ -52,6 +52,9 @@ traffic and review the [sending platform responsibilities](docs/platform-respons
   stack (mailcow, Carbonio, Postal, parsedmarc), ns8-dnsapi for a client
   portal, ACME DNS-01
 - [docs/webhooks.md](docs/webhooks.md): event types, payload, signature
+- [docs/events.md](docs/events.md): event streaming of the log records to
+  ns8-nats (JetStream) and ns8-kafka: modes, subjects and topic, credentials,
+  back-pressure, sample consumers
 - [docs/api.md](docs/api.md): reference of the HTTPS API and the actions,
   with curl examples
 - [docs/sink-mode.md](docs/sink-mode.md): sink mode for testing
@@ -131,6 +134,11 @@ Forwarding settings: `srs_domain`, `forward_arc_domain`,
 ([docs/inbound-api.md](docs/inbound-api.md)), `dmarc_reports_address`,
 `tls_reports_address`, `parsedmarc_module`
 ([docs/parsedmarc.md](docs/parsedmarc.md)).
+Event streaming settings: `events_mode` (`off`, `nimble`, `ultimate`),
+`events_nats`, `events_nats_types`, `events_nats_max_age_hours`,
+`events_kafka`, `events_kafka_mode` (`bridged`, `direct`),
+`events_kafka_topic`, `events_kafka_retention_hours`
+(see [docs/events.md](docs/events.md)).
 The rules and destinations are not `configure-module` fields: they have
 their own actions.
 
@@ -171,11 +179,15 @@ Other actions:
 | `fetch-inbound-message` | admin | a stored message, parsed |
 | `delete-inbound-message` | admin | delete a stored message |
 | `list-parsedmarc-modules` | reader | ns8-parsedmarc instances of the cluster |
+| `list-nats-modules`, `list-kafka-modules` | reader | ns8-nats and ns8-kafka instances of the event streaming |
 
 `configure-module` returns `{"warnings": [...]}`: `cluster_degraded` while
 a clustered instance uses local throttles, `sink_mode_enabled`
 while sink mode is on, `openbao_items_unavailable` (with the item names)
-when OpenBao is turned off while secrets exist only there.
+when OpenBao is turned off while secrets exist only there,
+`events_grant_failed`, `events_provider_not_found` or
+`events_kafka_mechanism_unsupported` (with the instance) when the event
+streaming credentials could not be granted.
 
 ## Design
 
@@ -387,6 +399,19 @@ the route to those networks. The password is required in every case.
 `list-recent-events` decodes the closed KumoMTA log segments (a segment
 closes every minute) with the `tailer` tool of the image. Log segments are
 kept 7 days (`kumomta-logs-cleanup.timer`).
+
+### Event streaming
+
+The log records can also go to the message brokers of the cluster: NATS
+JetStream through ns8-nats (`nimble`, real-time triggers) and Kafka through
+ns8-kafka (`ultimate`, long-term retention and analytics, archived to
+ns8-seaweedfs by ns8-kafka). Each sink is a log hook of `init.lua` with its
+own spooled queue (`ns8_nats.log_hook`, `ns8_kafka.log_hook`): a broker
+outage keeps the records queued and retried, never blocks mail, and the
+local disk logs stay on. The module gets its own client credentials from the
+provider's `grant-client` action (`nats@any:natsclient`,
+`kafka@any:kafkaclient`), keeps them in 0600 files or OpenBao, and revokes
+them when they are no longer used. See [docs/events.md](docs/events.md).
 
 ### Backup
 

@@ -1,0 +1,11 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "List the ns8-kafka instances",
+    "$id": "http://nethserver.org/json-schema/task/input/kumomta/list-kafka-modules",
+    "type": "object",
+    "examples": [
+        {}
+    ],
+    "properties": {},
+    "additionalProperties": false
+}

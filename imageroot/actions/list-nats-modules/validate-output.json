@@ -1,0 +1,33 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "ns8-nats instances",
+    "$id": "http://nethserver.org/json-schema/task/output/kumomta/list-nats-modules",
+    "description": "Instances publishing the nats service record. No secrets.",
+    "type": "object",
+    "required": [
+        "modules"
+    ],
+    "properties": {
+        "modules": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "module_id": {
+                        "type": "string"
+                    },
+                    "node": {
+                        "type": "string"
+                    },
+                    "ui_name": {
+                        "type": "string"
+                    },
+                    "endpoint": {
+                        "type": "string",
+                        "description": "host:port of the client listener on the cluster VPN"
+                    }
+                }
+            }
+        }
+    }
+}

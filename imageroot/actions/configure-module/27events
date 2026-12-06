@@ -1,0 +1,32 @@
+#!/usr/bin/env python3
+
+#
+# Copyright (C) 2026 Genius Dynamics
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+# Event streaming (docs/events.md): get the client credentials of the
+# ns8-nats and ns8-kafka instances (their grant-client action), and revoke
+# those no longer used (another instance, Kafka bridged, events off). The
+# passwords go to 0600 files or OpenBao; 30render puts them in the policy.
+# A failure is a warning, never an error: kumod keeps the records spooled
+# until the credentials arrive.
+
+import json
+import sys
+import agent
+import kumomta_ns8 as kumo
+
+with kumo.settings_lock():  # the provider events also change the grants
+    settings = kumo.load_settings()
+    _, warnings = kumo.kumomta_events.reconcile(settings, fetch=True)
+
+if warnings:
+    try:
+        with open(kumo.WARNINGS_FILE) as fp:
+            collected = json.load(fp)
+    except (FileNotFoundError, ValueError):
+        collected = []
+    for warning in warnings:
+        print(agent.SD_WARNING + f"Event streaming: {warning['id']} {', '.join(warning['items'])}", file=sys.stderr)
+    kumo.write_file(kumo.WARNINGS_FILE, json.dumps(collected + warnings), 0o600)

@@ -119,6 +119,10 @@ config["cluster_peers"] = [{"module_id": mid, "node": str(node),
                             "tsa": (peers.get(mid) or {}).get("tsa") == "1"}
                            for mid, node in sorted(modules.items()) if mid != os.environ.get("MODULE_ID")]
 
+# Event streaming: credentials of the sinks (no secrets, docs/events.md)
+config["events_status"] = kumo.kumomta_events.status(settings)
+config["events_record_types"] = list(kumo.kumomta_events.RECORD_TYPES)
+
 # Conditions the UI shows as a banner on every page
 warnings = kumo.cluster_warnings(settings, state)
 if settings["sink_enabled"]:

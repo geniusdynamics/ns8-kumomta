@@ -735,6 +735,71 @@
         "dns_publish": {
             "type": "boolean",
             "description": "Write the DNS records of the sending domains (DKIM, SPF, DMARC, TLS-RPT, return path) through ns8-dnshelper, in the zones it manages and lets this module write. DKIM keys are replaced when they change; SPF, DMARC and the others are only added when the name has none."
+        },
+        "events_mode": {
+            "type": "string",
+            "enum": [
+                "off",
+                "nimble",
+                "ultimate"
+            ],
+            "description": "Event streaming of the log records (docs/events.md): off, nimble (NATS JetStream through an ns8-nats instance: real-time triggers) or ultimate (NATS and Kafka through an ns8-kafka instance: long-term retention and analytics)"
+        },
+        "events_nats": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "ns8-nats instance (module id, list-nats-modules) that receives the records"
+        },
+        "events_nats_types": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+                "type": "string",
+                "enum": [
+                    "Reception",
+                    "Delivery",
+                    "Bounce",
+                    "TransientFailure",
+                    "Expiration",
+                    "AdminBounce",
+                    "OOB",
+                    "Feedback",
+                    "Rejection"
+                ]
+            },
+            "description": "Record types published to NATS. Empty: every type in nimble mode, Bounce, TransientFailure, Feedback and Rejection in ultimate mode. Ignored in ultimate bridged mode: every type goes to NATS"
+        },
+        "events_nats_max_age_hours": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 87600,
+            "description": "Retention of the JetStream stream KUMOMTA_<MODULE_ID>, hours"
+        },
+        "events_kafka": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "ns8-kafka instance (module id, list-kafka-modules) of the ultimate mode"
+        },
+        "events_kafka_mode": {
+            "type": "string",
+            "enum": [
+                "direct",
+                "bridged"
+            ],
+            "description": "direct: kumod produces every record to Kafka with its own credentials. bridged: kumod publishes every record to NATS only, the bridge of ns8-kafka copies the stream to Kafka; this module holds no Kafka credentials"
+        },
+        "events_kafka_topic": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 249,
+            "pattern": "^[A-Za-z0-9._-]+$",
+            "description": "Kafka topic of the records"
+        },
+        "events_kafka_retention_hours": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 87600,
+            "description": "Retention of the Kafka topic, hours"
         }
     },
     "additionalProperties": false

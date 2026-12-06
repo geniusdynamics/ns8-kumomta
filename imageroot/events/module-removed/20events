@@ -1,0 +1,23 @@
+#!/usr/bin/env python3
+
+#
+# Copyright (C) 2026 Genius Dynamics
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+# The ns8-nats or ns8-kafka instance of the event streaming was removed:
+# it dropped the client of this instance, forget the credentials. The hook
+# keeps the records spooled until another instance is chosen
+# (docs/events.md).
+
+import json
+import sys
+import kumomta_ns8 as kumo
+
+event = json.load(sys.stdin)
+if not kumo.load_settings()["hostname"]:
+    sys.exit(0)
+with kumo.settings_lock():
+    changed = kumo.kumomta_events.module_removed(event)
+if changed:
+    kumo.apply_policy()

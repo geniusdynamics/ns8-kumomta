@@ -834,6 +834,35 @@ Check if the inbound rules of the new features can be removed
     Should Be Empty    ${list}[rules]
     ${result} =    Configure    {"srs_domain":""}
 
+Check if event streaming is off by default
+    ${config} =    Get configuration
+    Should Be Equal    ${config}[events_mode]    off
+    Should Not Be True    ${config}[events_status][nats][enabled]
+    Should Not Be True    ${config}[events_status][kafka][enabled]
+    ${status} =    Run action    get-queue-status
+    Should Be Empty    ${status}[event_sinks]
+    ${output}  ${rc} =    State file    cat kumomta/init.lua
+    Should Not Contain    ${output}    ns8_nats
+
+Check if the ns8-nats and ns8-kafka instances are listed
+    ${result} =    Run action    list-nats-modules
+    Should Be Empty    ${result}[modules]
+    ${result} =    Run action    list-kafka-modules
+    Should Be Empty    ${result}[modules]
+
+Check if event streaming needs existing provider instances
+    ${output} =    Action fails    configure-module    {"events_mode":"nimble"}
+    Should Contain    ${output}    events_nats
+    ${output} =    Action fails    configure-module    {"events_mode":"nimble","events_nats":"nats9"}
+    Should Contain    ${output}    nats_not_found
+    ${output} =    Action fails    configure-module    {"events_mode":"ultimate","events_nats":"nats9","events_kafka":"kafka9","events_kafka_mode":"direct"}
+    Should Contain    ${output}    nats_not_found
+    Should Contain    ${output}    kafka_not_found
+    ${output} =    Action fails    configure-module    {"events_mode":"ultimate","events_nats":"nats9"}
+    Should Contain    ${output}    events_kafka
+    ${config} =    Get configuration
+    Should Be Equal    ${config}[events_mode]    off
+
 Check if kumomta is removed correctly
     ${rc} =    Execute Command    remove-module --no-preserve ${module_id}
     ...    return_rc=True  return_stdout=False

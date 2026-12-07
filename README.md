@@ -39,9 +39,24 @@ its administration interface.
 
 ## Documentation
 
+Start with the deployment guides:
+
+- [docs/architecture.md](docs/architecture.md): how KumoMTA connects to
+  ns8-valkey, ns8-openbao, ns8-nats, ns8-kafka, ns8-seaweedfs, ns8-idp,
+  ns8-parsedmarc, ns8-dnshelper and Traefik: diagrams of the mail, event,
+  archive and secrets flows, deployment profiles, networks, authorizations
+- [docs/security.md](docs/security.md): trust boundaries, credential
+  lifecycle per link, network exposure, dashboard SSO, known weaknesses,
+  hardening checklist
+- [docs/operations.md](docs/operations.md): install order, setup recipes
+  per profile, upgrades, backup and restore order, monitoring, routine tasks
+- [docs/dependencies.md](docs/dependencies.md): startup sequence and what
+  happens when each companion module is down or fails
+
 Configure [submission guardrails](docs/submission-guardrails.md) for customer
 traffic and review the [sending platform responsibilities](docs/platform-responsibilities.md).
 
+Feature reference:
 
 - [docs/integration.md](docs/integration.md): integrating a sending
   platform: SMTP or HTTP injection, credentials, tenants and campaigns
@@ -150,6 +165,8 @@ Other actions:
 | `get-queue-status` | reader | totals, scheduled messages by domain, delivery counters by destination |
 | `list-recent-events` | reader | recent bounces, deferrals, expirations and deliveries from the logs |
 | `list-openbao-servers` | reader | OpenBao instances published in the cluster |
+| `get-openbao-client-status` | reader | provisioned OpenBao client: approval status, effective backend, token times (no token) |
+| `request-openbao-access` | admin | ask the ns8-openbao instance for access (and the cluster group); provisions at once when approved |
 | `generate-dkim-key` | admin | generate or rotate a DKIM key, or move a local key to OpenBao |
 | `list-domains` | reader | sending domains, owner, DNS status, records to publish |
 | `add-domain` | admin | add a sending domain (optionally owned by an integration), generate or import its DKIM key |
@@ -185,9 +202,11 @@ Other actions:
 a clustered instance uses local throttles, `sink_mode_enabled`
 while sink mode is on, `openbao_items_unavailable` (with the item names)
 when OpenBao is turned off while secrets exist only there,
-`events_grant_failed`, `events_provider_not_found` or
-`events_kafka_mechanism_unsupported` (with the instance) when the event
-streaming credentials could not be granted.
+`events_grant_failed`, `events_grant_invalid`, `events_provider_not_found`
+or `events_kafka_mechanism_unsupported` (with the instance) when the event
+streaming credentials could not be granted, `openbao_client_pending`,
+`openbao_client_dropped` or `openbao_migration_incomplete` for the
+provisioned OpenBao client ([docs/openbao.md](docs/openbao.md)).
 
 ## Design
 
@@ -302,10 +321,14 @@ Like ns8-mail: the certificate of the host name comes from Traefik
 ### OpenBao / Vault
 
 The OpenBao page turns on KumoMTA key sources from a KV v2 store, OpenBao
-or Vault. `VAULT_ADDR` and `VAULT_TOKEN` are stored in `state/openbao.env`
-(0600) and loaded by `kumomta.service` with
-`EnvironmentFile=-%S/state/openbao.env`; they are never written in the
-policy nor returned by `get-configuration` (`vault_token_set` instead).
+or Vault, with a pasted token or a token provisioned by an ns8-openbao
+instance (`vault_auth` `provisioned`). The pasted `VAULT_ADDR` and
+`VAULT_TOKEN` are stored in `state/openbao.env` (0600); the provisioned
+token in `state/openbao-client/` (0600, not backed up). The pair in effect
+is written to `state/openbao-kumod.env` (0600) and loaded by
+`kumomta.service` with `EnvironmentFile=-%S/state/openbao-kumod.env`; the
+tokens are never written in the policy nor returned by `get-configuration`
+(`vault_token_set` instead).
 With OpenBao on, the policy renders vault blocks (`vault_mount`,
 `vault_path`, optional `vault_key`) for:
 
@@ -445,6 +468,15 @@ a joining instance copies the settings of a peer after the source
 administrator grants access on the Cluster page. A health check
 falls back to local throttles, with a warning, when the store does not
 answer. See [docs/cluster.md](docs/cluster.md).
+
+### Companion modules
+
+Every companion module is optional and none of them is needed for mail to
+flow: the store falls back to local throttles, event records stay spooled
+for 3 days, OpenBao secrets are read on use. The whole picture, with the
+startup sequence and the failure behaviour of each dependency, is in
+[docs/architecture.md](docs/architecture.md) and
+[docs/dependencies.md](docs/dependencies.md).
 
 ## Uninstall
 

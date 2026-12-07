@@ -42,6 +42,11 @@ stay on in every mode: streaming adds sinks, it replaces nothing.
 - Every broker connection uses the cluster VPN address of the provider
   (its service record): nothing goes through the public network.
 
+The modules around the pipeline, the networks and the authorizations are in
+[architecture.md](architecture.md); what happens when a broker, the bridge
+or SeaweedFS is down, and how the backlogs are bounded, is in
+[dependencies.md](dependencies.md).
+
 ## Configure
 
 On the **Event streaming** page choose the mode and the instances, or:
@@ -139,8 +144,12 @@ bridge of ns8-kafka (Redpanda Connect, `nats_jetstream` input with its own
 ns8-nats credentials) copies the stream to a Kafka topic. This module holds
 no Kafka credentials and makes one publish per record. Configure the bridge
 in ns8-kafka with the subjects `kumomta.<module id>.>` (stream
-`KUMOMTA_<MODULE ID>`) and the topic of your choice; `events_kafka_topic`
-and `events_kafka_retention_hours` are not used in this mode. The NATS
+`KUMOMTA_<MODULE ID>`) and the topic of your choice, **after** turning
+streaming on here: the first client that creates a stream owns it, and
+only the owner can change its retention ([operations.md](operations.md#install-and-configure-order)).
+One bridge reads one stream, so it serves one KumoMTA instance (use direct
+mode for the others). `events_kafka_topic` and
+`events_kafka_retention_hours` are not used in this mode. The NATS
 stream must keep the records long enough for the bridge to catch up after
 an outage of Kafka (`events_nats_max_age_hours`).
 
@@ -155,7 +164,10 @@ OpenSSL and libsasl2, so **SASL/PLAIN is its only SASL mechanism** (no
 SCRAM, no TLS), and zstd is not compiled in (`lz4` is used). Direct mode
 therefore needs an ns8-kafka instance whose client listener accepts
 SASL/PLAIN for the granted users, advertised in its service record
-(`sasl_mechanism` = `SCRAM-SHA-512,PLAIN`). Otherwise validation answers
+(`sasl_mechanism` = `SCRAM-SHA-512,PLAIN`). ns8-kafka loads PLAIN users
+only at start, so each `grant-client` and `revoke-client` restarts its
+broker (about 15 seconds): turning direct mode on or off briefly interrupts
+every Kafka client of that instance. Otherwise validation answers
 `kafka_mechanism_unsupported`: use bridged mode, whose Redpanda Connect
 bridge speaks SCRAM.
 
@@ -213,9 +225,11 @@ bridge speaks SCRAM.
   the logging of new records waits for the spool, which slows the
   processing of mail instead of losing records. This only happens when the
   disk cannot keep up, not when a broker is down.
-- One broker connection per KumoMTA Lua context, opened at startup (a
-  wrong endpoint or credential shows in the kumod log at once) and reused;
-  a new grant replaces it without a restart.
+- One broker connection per KumoMTA Lua context, reused by its queue
+  connections; a new grant or a configuration epoch bump replaces it without
+  a restart. The NATS connection is attempted in the `init` event, so a
+  wrong endpoint or credential shows in the kumod log at startup (never
+  fatal); the Kafka producer is built when the first batch is sent.
 - Order: NATS keeps the publish order per subject only within one
   connection; Kafka keeps the order of the records of one message (same
   key, idempotent producer).

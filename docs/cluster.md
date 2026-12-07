@@ -225,7 +225,9 @@ the daemon of a peer that left are discarded instead of being delivered.
 Peers serving the same domain and selector must sign with the same key.
 The **Domains** page shows the public DNS record for comparison.
 
-- **With OpenBao**, point the peers at the same KV v2 path. The first
+- **With OpenBao**, point the peers at the same KV v2 path (pasted token),
+  or, with provisioned tokens, have the OpenBao administrator approve the
+  group the peers ask for ([openbao.md](openbao.md#provisioned-token)). The first
   successful create establishes the key. Concurrent creates use a
   create-only write and subsequent requests reuse the stored key.
   An existing local key can seed an empty path. An import that conflicts
@@ -244,6 +246,9 @@ The **Domains** page shows the public DNS record for comparison.
   available while messages signed with the old selector are in flight.
 
 ## Failure modes
+
+The failure behaviour of the other companion modules (OpenBao, NATS, Kafka,
+SeaweedFS...) is in [dependencies.md](dependencies.md).
 
 | Failure | Effect | What the module does |
 |---|---|---|

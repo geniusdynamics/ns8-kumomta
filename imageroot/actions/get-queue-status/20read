@@ -36,7 +36,7 @@ try:
     metrics = kumo.api_request("/metrics.json")
 except Exception as ex:
     print(f"Cannot read the metrics of kumod: {ex}", file=sys.stderr)
-    json.dump({"running": False, "totals": {}, "queues": [], "providers": []}, fp=sys.stdout)
+    json.dump({"running": False, "totals": {}, "queues": [], "providers": [], "event_sinks": []}, fp=sys.stdout)
     sys.exit(0)
 
 scheduled = by_label(metrics, "scheduled_by_domain", "domain")
@@ -76,4 +76,23 @@ totals = {
     "spool_free_percent": int(disk.get("data spool", 0)),
 }
 
-json.dump({"running": True, "totals": totals, "queues": queues[:50], "providers": providers[:50]}, fp=sys.stdout)
+# Queues of the event streaming hooks (docs/events.md): records waiting for
+# the broker, published, retried (deferred) and expired (failed)
+settings = kumo.load_settings()
+event_sinks = []
+for sink, queue in kumo.kumomta_events.QUEUES.items():
+    if not kumo.kumomta_events.wanted(settings, sink) and not queued.get(queue) and not scheduled.get(queue):
+        continue
+    event_sinks.append({
+        "sink": sink,
+        "queue": queue,
+        "enabled": kumo.kumomta_events.wanted(settings, sink),
+        "queued": int(queued.get(queue, 0)),
+        "scheduled": int(scheduled.get(queue, 0)),
+        "published": int(delivered.get(queue, 0)),
+        "deferred": int(transfail.get(queue, 0)),
+        "failed": int(failed.get(queue, 0)),
+    })
+
+json.dump({"running": True, "totals": totals, "queues": queues[:50], "providers": providers[:50],
+           "event_sinks": event_sinks}, fp=sys.stdout)

@@ -39,9 +39,24 @@ its administration interface.
 
 ## Documentation
 
+Start with the deployment guides:
+
+- [docs/architecture.md](docs/architecture.md): how KumoMTA connects to
+  ns8-valkey, ns8-openbao, ns8-nats, ns8-kafka, ns8-seaweedfs, ns8-idp,
+  ns8-parsedmarc, ns8-dnshelper and Traefik: diagrams of the mail, event,
+  archive and secrets flows, deployment profiles, networks, authorizations
+- [docs/security.md](docs/security.md): trust boundaries, credential
+  lifecycle per link, network exposure, dashboard SSO, known weaknesses,
+  hardening checklist
+- [docs/operations.md](docs/operations.md): install order, setup recipes
+  per profile, upgrades, backup and restore order, monitoring, routine tasks
+- [docs/dependencies.md](docs/dependencies.md): startup sequence and what
+  happens when each companion module is down or fails
+
 Configure [submission guardrails](docs/submission-guardrails.md) for customer
 traffic and review the [sending platform responsibilities](docs/platform-responsibilities.md).
 
+Feature reference:
 
 - [docs/integration.md](docs/integration.md): integrating a sending
   platform: SMTP or HTTP injection, credentials, tenants and campaigns
@@ -52,6 +67,9 @@ traffic and review the [sending platform responsibilities](docs/platform-respons
   stack (mailcow, Carbonio, Postal, parsedmarc), ns8-dnsapi for a client
   portal, ACME DNS-01
 - [docs/webhooks.md](docs/webhooks.md): event types, payload, signature
+- [docs/events.md](docs/events.md): event streaming of the log records to
+  ns8-nats (JetStream) and ns8-kafka: modes, subjects and topic, credentials,
+  back-pressure, sample consumers
 - [docs/api.md](docs/api.md): reference of the HTTPS API and the actions,
   with curl examples
 - [docs/sink-mode.md](docs/sink-mode.md): sink mode for testing
@@ -131,6 +149,11 @@ Forwarding settings: `srs_domain`, `forward_arc_domain`,
 ([docs/inbound-api.md](docs/inbound-api.md)), `dmarc_reports_address`,
 `tls_reports_address`, `parsedmarc_module`
 ([docs/parsedmarc.md](docs/parsedmarc.md)).
+Event streaming settings: `events_mode` (`off`, `nimble`, `ultimate`),
+`events_nats`, `events_nats_types`, `events_nats_max_age_hours`,
+`events_kafka`, `events_kafka_mode` (`bridged`, `direct`),
+`events_kafka_topic`, `events_kafka_retention_hours`
+(see [docs/events.md](docs/events.md)).
 The rules and destinations are not `configure-module` fields: they have
 their own actions.
 
@@ -142,6 +165,8 @@ Other actions:
 | `get-queue-status` | reader | totals, scheduled messages by domain, delivery counters by destination |
 | `list-recent-events` | reader | recent bounces, deferrals, expirations and deliveries from the logs |
 | `list-openbao-servers` | reader | OpenBao instances published in the cluster |
+| `get-openbao-client-status` | reader | provisioned OpenBao client: approval status, effective backend, token times (no token) |
+| `request-openbao-access` | admin | ask the ns8-openbao instance for access (and the cluster group); provisions at once when approved |
 | `generate-dkim-key` | admin | generate or rotate a DKIM key, or move a local key to OpenBao |
 | `list-domains` | reader | sending domains, owner, DNS status, records to publish |
 | `add-domain` | admin | add a sending domain (optionally owned by an integration), generate or import its DKIM key |
@@ -171,11 +196,17 @@ Other actions:
 | `fetch-inbound-message` | admin | a stored message, parsed |
 | `delete-inbound-message` | admin | delete a stored message |
 | `list-parsedmarc-modules` | reader | ns8-parsedmarc instances of the cluster |
+| `list-nats-modules`, `list-kafka-modules` | reader | ns8-nats and ns8-kafka instances of the event streaming |
 
 `configure-module` returns `{"warnings": [...]}`: `cluster_degraded` while
 a clustered instance uses local throttles, `sink_mode_enabled`
 while sink mode is on, `openbao_items_unavailable` (with the item names)
-when OpenBao is turned off while secrets exist only there.
+when OpenBao is turned off while secrets exist only there,
+`events_grant_failed`, `events_grant_invalid`, `events_provider_not_found`
+or `events_kafka_mechanism_unsupported` (with the instance) when the event
+streaming credentials could not be granted, `openbao_client_pending`,
+`openbao_client_dropped` or `openbao_migration_incomplete` for the
+provisioned OpenBao client ([docs/openbao.md](docs/openbao.md)).
 
 ## Design
 
@@ -290,10 +321,14 @@ Like ns8-mail: the certificate of the host name comes from Traefik
 ### OpenBao / Vault
 
 The OpenBao page turns on KumoMTA key sources from a KV v2 store, OpenBao
-or Vault. `VAULT_ADDR` and `VAULT_TOKEN` are stored in `state/openbao.env`
-(0600) and loaded by `kumomta.service` with
-`EnvironmentFile=-%S/state/openbao.env`; they are never written in the
-policy nor returned by `get-configuration` (`vault_token_set` instead).
+or Vault, with a pasted token or a token provisioned by an ns8-openbao
+instance (`vault_auth` `provisioned`). The pasted `VAULT_ADDR` and
+`VAULT_TOKEN` are stored in `state/openbao.env` (0600); the provisioned
+token in `state/openbao-client/` (0600, not backed up). The pair in effect
+is written to `state/openbao-kumod.env` (0600) and loaded by
+`kumomta.service` with `EnvironmentFile=-%S/state/openbao-kumod.env`; the
+tokens are never written in the policy nor returned by `get-configuration`
+(`vault_token_set` instead).
 With OpenBao on, the policy renders vault blocks (`vault_mount`,
 `vault_path`, optional `vault_key`) for:
 
@@ -388,6 +423,19 @@ the route to those networks. The password is required in every case.
 closes every minute) with the `tailer` tool of the image. Log segments are
 kept 7 days (`kumomta-logs-cleanup.timer`).
 
+### Event streaming
+
+The log records can also go to the message brokers of the cluster: NATS
+JetStream through ns8-nats (`nimble`, real-time triggers) and Kafka through
+ns8-kafka (`ultimate`, long-term retention and analytics, archived to
+ns8-seaweedfs by ns8-kafka). Each sink is a log hook of `init.lua` with its
+own spooled queue (`ns8_nats.log_hook`, `ns8_kafka.log_hook`): a broker
+outage keeps the records queued and retried, never blocks mail, and the
+local disk logs stay on. The module gets its own client credentials from the
+provider's `grant-client` action (`nats@any:natsclient`,
+`kafka@any:kafkaclient`), keeps them in 0600 files or OpenBao, and revokes
+them when they are no longer used. See [docs/events.md](docs/events.md).
+
 ### Backup
 
 `state-include.conf` covers `settings.json`, `secrets/`, `openbao.env`,
@@ -420,6 +468,15 @@ a joining instance copies the settings of a peer after the source
 administrator grants access on the Cluster page. A health check
 falls back to local throttles, with a warning, when the store does not
 answer. See [docs/cluster.md](docs/cluster.md).
+
+### Companion modules
+
+Every companion module is optional and none of them is needed for mail to
+flow: the store falls back to local throttles, event records stay spooled
+for 3 days, OpenBao secrets are read on use. The whole picture, with the
+startup sequence and the failure behaviour of each dependency, is in
+[docs/architecture.md](docs/architecture.md) and
+[docs/dependencies.md](docs/dependencies.md).
 
 ## Uninstall
 

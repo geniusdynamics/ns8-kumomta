@@ -200,13 +200,14 @@ secrets.
 | `set-peer-access` | admin on the source | `{"peer":"kumomta2","allowed":true}` | selected peer and effective approval |
 | `reveal-dkim-key` | approved clusterpeer | `{"domain", "selector"}` | DKIM private key for the receiving instance |
 | `reveal-cluster-settings` | approved clusterpeer | | cluster store settings and the manual store password, see [cluster.md](cluster.md) |
-| `get-queue-status` | reader | | queue and delivery counters |
+| `get-queue-status` | reader | | queue and delivery counters, queues of the event sinks (`event_sinks`) |
 | `list-recent-events` | reader | `{"types", "limit", "segments"}` | recent log records |
 | `list-inbound-rules`, `add-inbound-rule`, `update-inbound-rule`, `remove-inbound-rule` | reader / admin | see [forwarding.md](forwarding.md#actions) | rules of the forwarding |
 | `list-destinations`, `add-destination`, `resend-destination-confirmation`, `confirm-destination`, `remove-destination` | reader / admin | see [forwarding.md](forwarding.md#actions) | forwarding destinations |
 | `list-inbound-webhooks`, `add-inbound-webhook`, `update-inbound-webhook`, `remove-inbound-webhook`, `list-inbound-webhook-deliveries`, `replay-inbound-webhook-delivery` | reader / admin | see [inbound-api.md](inbound-api.md#ns8-actions) | inbound webhooks |
 | `query-inbound-messages`, `fetch-inbound-message`, `delete-inbound-message` | admin | see [inbound-api.md](inbound-api.md#ns8-actions) | stored inbound messages |
 | `list-parsedmarc-modules` | reader | | ns8-parsedmarc instances ([parsedmarc.md](parsedmarc.md)) |
+| `list-nats-modules`, `list-kafka-modules` | reader | | ns8-nats and ns8-kafka instances of the event streaming ([events.md](events.md)) |
 
 Integration credentials and the API host name are `configure-module`
 settings:

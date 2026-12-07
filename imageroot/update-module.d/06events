@@ -1,0 +1,33 @@
+#!/usr/bin/env python3
+
+#
+# Copyright (C) 2026 Genius Dynamics
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+# Upgrade from a version without event streaming (docs/events.md): write
+# the event settings with streaming off, so that an existing install keeps
+# its behaviour (no log hook, the same policy) until the administrator
+# turns it on. NS8 grants nats@any:natsclient and kafka@any:kafkaclient to
+# the module with the new image labels.
+
+import json
+import os
+import sys
+import agent
+import kumomta_ns8 as kumo
+
+if not os.path.exists(kumo.SETTINGS_FILE):
+    sys.exit(0)  # never configured: the defaults apply
+try:
+    with kumo.settings_lock():
+        with open(kumo.SETTINGS_FILE) as fp:
+            raw = json.load(fp)
+        missing = {k: v for k, v in kumo.kumomta_events.DEFAULTS.items() if k not in raw}
+        if missing:
+            missing["events_mode"] = "off"
+            raw.update(missing)
+            kumo.save_settings(raw)
+            print("Event streaming settings added, streaming off", file=sys.stderr)
+except Exception as ex:
+    print(agent.SD_WARNING + f"Cannot add the event streaming settings: {ex}", file=sys.stderr)

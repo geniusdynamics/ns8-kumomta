@@ -19,6 +19,7 @@ import Addresses from "../views/Addresses.vue";
 import Destinations from "../views/Destinations.vue";
 import InboundMessages from "../views/InboundMessages.vue";
 import Webhooks from "../views/Webhooks.vue";
+import EventStreaming from "../views/EventStreaming.vue";
 
 Vue.use(VueRouter);
 
@@ -78,6 +79,11 @@ const routes = [
     path: "/webhooks",
     name: "Webhooks",
     component: Webhooks,
+  },
+  {
+    path: "/events",
+    name: "EventStreaming",
+    component: EventStreaming,
   },
   {
     path: "/integrations",

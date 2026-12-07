@@ -92,6 +92,13 @@
         <span>{{ $t("webhooks.title") }}</span>
       </cv-side-nav-link>
       <cv-side-nav-link
+        @click="goToAppPage(instanceName, 'events')"
+        :class="{ 'current-page': isLinkActive('events') }"
+      >
+        <template v-slot:nav-icon><DataShare20 /></template>
+        <span>{{ $t("events.title") }}</span>
+      </cv-side-nav-link>
+      <cv-side-nav-link
         @click="goToAppPage(instanceName, 'integrations')"
         :class="{ 'current-page': isLinkActive('integrations') }"
       >
@@ -147,6 +154,7 @@ import At20 from "@carbon/icons-vue/es/at/20";
 import Send20 from "@carbon/icons-vue/es/send/20";
 import Archive20 from "@carbon/icons-vue/es/archive/20";
 import Webhook20 from "@carbon/icons-vue/es/webhook/20";
+import DataShare20 from "@carbon/icons-vue/es/data-share/20";
 import { mapState } from "vuex";
 import { QueryParamService, UtilService } from "@nethserver/ns8-ui-lib";
 
@@ -169,6 +177,7 @@ export default {
     Send20,
     Archive20,
     Webhook20,
+    DataShare20,
   },
   mixins: [QueryParamService, UtilService],
   data() {

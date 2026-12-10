@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+
+#
+# Copyright (C) 2026 Nethesis S.r.l.
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# NS8 metrics contract: the node runs this every five minutes and serves the
+# printed Prometheus text through node_exporter. It must be fast (30 s), read
+# only, and it must not set the "module" or "module_id" label.
+#
+# KumoMTA exposes native Prometheus metrics on its HTTP listener
+# (127.0.0.1:${TCP_PORT}/metrics), protected by HTTP basic auth with the
+# "metrics" user. Its password is a 0600 file under state/secrets.
+#
+
+import base64
+import os
+import sys
+import urllib.error
+import urllib.request
+
+# Metric names the NS8 node reserves: its own collectors own them.
+RESERVED = ("node_", "ns8_", "go_", "process_")
+
+
+def metrics_password():
+    for path in (
+        os.path.join("secrets", "metrics_password"),
+        os.path.join(os.environ.get("AGENT_STATE_DIR", ""), "secrets", "metrics_password"),
+    ):
+        try:
+            with open(path, encoding="utf-8") as fp:
+                return fp.read().strip()
+        except OSError:
+            continue
+    return ""
+
+
+def filtered(text):
+    """Drop the reserved metric families (and their HELP/TYPE lines)."""
+    for line in text.splitlines():
+        name = line.split("{", 1)[0].split(" ", 1)[0]
+        if name.startswith("#"):
+            parts = line.split()
+            name = parts[2] if len(parts) > 2 else ""
+        if name.startswith(RESERVED):
+            continue
+        yield line
+
+
+def main():
+    password = metrics_password()
+    if not password:
+        # No metrics user: nothing to collect
+        sys.exit(0)
+    port = os.environ.get("TCP_PORT", "")
+    if not port:
+        print("export-metrics: TCP_PORT is not set", file=sys.stderr)
+        sys.exit(1)
+
+    token = base64.b64encode(f"metrics:{password}".encode()).decode()
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{port}/metrics",
+        headers={"Authorization": "Basic " + token},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            body = response.read().decode("utf-8", "replace")
+    except (urllib.error.URLError, OSError) as exc:
+        print(f"export-metrics: cannot read the KumoMTA metrics: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+    sys.stdout.write("\n".join(filtered(body)) + "\n")
+
+
+if __name__ == "__main__":
+    main()

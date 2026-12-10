@@ -416,6 +416,15 @@ networks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`,
 `metrics_allowlist`. With it on, a non-empty `metrics_allowlist` limits
 the route to those networks. The password is required in every case.
 
+The same metrics reach the NS8 metrics stack without any scrape target:
+`imageroot/bin/export-metrics`, run every five minutes by
+`refresh-module-metrics.timer`, reads `http://127.0.0.1:${TCP_PORT}/metrics`
+with the `metrics` credentials from `state/secrets/metrics_password` and
+prints the Prometheus text for `node_exporter`. It drops the metric families
+whose names the node reserves (`node_`, `ns8_`, `go_`, `process_`), and prints
+nothing when no metrics password is set. See
+[docs/graylog.md](docs/graylog.md) for the log-shipping side.
+
 ### Live views
 
 `get-queue-status` reads `/metrics.json` of the local API.

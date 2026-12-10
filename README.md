@@ -425,6 +425,25 @@ whose names the node reserves (`node_`, `ns8_`, `go_`, `process_`), and prints
 nothing when no metrics password is set. See
 [docs/graylog.md](docs/graylog.md) for the log-shipping side.
 
+### Zone health (dnshelper)
+
+When `ns8-dnshelper` is installed, the module watches the MX, SPF, DKIM and
+DMARC records of its sending domains and reads dnshelper's scheduled health
+checks (`watch-records`, `get-zone-health`). The last known status is kept in
+`state/zone-health.json` and returned by `get-configuration` as
+`zone_health`: per zone `ok`, `warning`, `failed` or `unknown`, plus the node
+DNS state (`unknown` is not a failure: nothing was checked yet, or the node
+cannot reach DNS).
+
+The `dnshelper-zone-health-changed` event refreshes it, and a `failed` or
+`warning` zone is logged as a warning in the journal. Nothing is stopped
+automatically: use the status to alert and decide, for example stop sending
+for a domain whose MX or DKIM records are dead. Check it with:
+
+```bash
+runagent -m kumomta1 dnshelper-health status
+```
+
 ### Live views
 
 `get-queue-status` reads `/metrics.json` of the local API.

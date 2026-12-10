@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+
+#
+# Copyright (C) 2026 Genius Dynamics
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+# dnshelper-zone-health-changed: {"zone", "status", "previous"}.
+# Refresh the saved health of the MX/sending domains and warn in the journal
+# when a zone becomes failed or warning.
+
+import json
+import os
+import sys
+
+import agent
+
+sys.path.insert(0, os.path.join(os.environ["AGENT_INSTALL_DIR"], "pypkg"))
+import kumomta_dnshelper as dnshelper  # noqa: E402
+
+payload = json.load(sys.stdin)
+zone = (payload.get("zone") or "").lower()
+
+try:
+    zones = dnshelper.sending_zones(dnshelper.load_settings())
+except Exception as ex:  # noqa: BLE001 - the module may not be configured yet
+    print(agent.SD_WARNING + f"Cannot read the settings: {ex}", file=sys.stderr)
+    sys.exit(0)
+
+if zone not in zones:
+    # Not a zone this module sends mail for
+    sys.exit(0)
+
+try:
+    dnshelper.refresh()
+except Exception as ex:  # noqa: BLE001 - dnshelper may be stopping
+    print(agent.SD_ERR + f"Cannot refresh the zone health: {ex}", file=sys.stderr)
+    sys.exit(1)

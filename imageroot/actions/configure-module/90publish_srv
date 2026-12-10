@@ -46,3 +46,12 @@ with agent.redis_connect(privileged=True) as prdb:
 # no secrets): the peers of the same store publish their log records to
 # its tsa-daemon. The kumomta-cluster-changed event tells them.
 kumo.publish_cluster_record(settings, kumo.read_cluster_state())
+
+# Zone health of the MX and sending domains (best effort: dnshelper is
+# optional). Watch the mail records, then read the current status.
+try:
+    import kumomta_dnshelper as dnshelper
+    dnshelper.register_watches(settings)
+    dnshelper.refresh()
+except Exception as ex:  # noqa: BLE001 - never block the configuration
+    print(agent.SD_WARNING + f"Cannot use dnshelper zone health: {ex}", file=sys.stderr)

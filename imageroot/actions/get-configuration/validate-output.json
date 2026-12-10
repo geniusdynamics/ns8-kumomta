@@ -905,6 +905,10 @@
             "items": {
                 "type": "string"
             }
+        },
+        "zone_health": {
+            "type": "object",
+            "description": "Last known dnshelper zone health of the MX and sending domains"
         }
     },
     "additionalProperties": false

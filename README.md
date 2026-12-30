@@ -52,6 +52,8 @@ Start with the deployment guides:
   per profile, upgrades, backup and restore order, monitoring, routine tasks
 - [docs/dependencies.md](docs/dependencies.md): startup sequence and what
   happens when each companion module is down or fails
+- [docs/shared-mail-scanners.md](docs/shared-mail-scanners.md): existing
+  Rspamd integration and proposed standalone Rspamd and ClamAV provider contracts
 
 Configure [submission guardrails](docs/submission-guardrails.md) for customer
 traffic and review the [sending platform responsibilities](docs/platform-responsibilities.md).

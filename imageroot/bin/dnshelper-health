@@ -1,0 +1,35 @@
+#!/usr/bin/env python3
+
+#
+# Copyright (C) 2026 Genius Dynamics
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+# Zone health of the MX and sending domains (ns8-dnshelper).
+#
+#   dnshelper-health refresh   read the health results, save and warn
+#   dnshelper-health status    print the saved summary
+#   dnshelper-health watch     (re)register the watched mail records
+
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.environ["AGENT_INSTALL_DIR"], "pypkg"))
+import kumomta_dnshelper as dnshelper  # noqa: E402
+
+command = sys.argv[1] if len(sys.argv) > 1 else "refresh"
+try:
+    if command == "refresh":
+        dnshelper.refresh()
+    elif command == "status":
+        json.dump(dnshelper.status(), sys.stdout, indent=2, sort_keys=True)
+        sys.stdout.write("\n")
+    elif command == "watch":
+        dnshelper.register_watches(dnshelper.load_settings())
+    else:
+        print(f"unknown command: {command}", file=sys.stderr)
+        sys.exit(2)
+except Exception as ex:  # noqa: BLE001 - report, never traceback in the journal
+    print(f"dnshelper-health: {ex}", file=sys.stderr)
+    sys.exit(1)

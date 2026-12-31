@@ -36,6 +36,7 @@ with patch.dict(sys.modules, {"agent": MagicMock()}):
     import kumomta_inbound as inbound
 
 TEMPLATE = ROOT / "imageroot/templates/init.lua"
+ENGINE = os.environ.get("KUMOD_BENCH_ENGINE", "docker")
 
 
 def pinned_image():
@@ -49,9 +50,9 @@ def docker_available():
     missing Docker is an error, not a silent skip"""
     if os.environ.get("KUMOD_BENCH_REQUIRED") == "1":
         return True
-    if not shutil.which("docker"):
+    if not shutil.which(ENGINE):
         return False
-    return subprocess.run(["docker", "info"], capture_output=True).returncode == 0
+    return subprocess.run([ENGINE, "info"], capture_output=True).returncode == 0
 
 
 def host_address():
@@ -185,7 +186,7 @@ class Bench:
             "retry_interval": "10s",
         }
         overrides.update(settings or {})
-        self.settings = dict(kumo.DEFAULTS)
+        self.settings = kumo.load_settings()
         self.settings.update(overrides)
         self.extra_secrets = secrets or {}
         # Zone files served by a KumoMTA Test resolver instead of the real
@@ -277,11 +278,17 @@ class Bench:
         self.sink = SmtpSink(self.sink_port)
         self.prepare()
         self.render()
-        image = pinned_image()
-        if subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode:
-            subprocess.run(["docker", "pull", "-q", image], check=True, capture_output=True)
+        self.start_kumod(timeout=timeout)
+        if self.api:
+            self.start_api()
+        return self
+
+    def start_kumod(self, image=None, timeout=90):
+        image = image or pinned_image()
+        if subprocess.run([ENGINE, "image", "inspect", image], capture_output=True).returncode:
+            subprocess.run([ENGINE, "pull", "-q", image], check=True, capture_output=True)
         out = subprocess.run([
-            "docker", "run", "--detach", "--network=host",
+            ENGINE, "run", "--detach", "--network=host",
             "-v", f"{self.base}/kumomta:/opt/kumomta/etc/policy:ro",
             "-v", f"{self.base}/secrets:/opt/kumomta/etc/secrets:ro",
             "-v", f"{self.base}/dkim:/opt/kumomta/etc/dkim:ro",
@@ -292,8 +299,6 @@ class Bench:
             "--user", "kumod",
         ], check=True, capture_output=True, text=True)
         self.container = out.stdout.strip()
-        if self.api:
-            self.start_api()
         end = time.time() + timeout
         while time.time() < end:
             try:
@@ -307,14 +312,14 @@ class Bench:
         raise RuntimeError("kumod did not start:\n" + self.logs())
 
     def running(self):
-        out = subprocess.run(["docker", "inspect", "-f", "{{.State.Running}}", self.container],
+        out = subprocess.run([ENGINE, "inspect", "-f", "{{.State.Running}}", self.container],
                              capture_output=True, text=True)
         return out.stdout.strip() == "true"
 
     def logs(self):
         if not self.container:
             return ""
-        out = subprocess.run(["docker", "logs", self.container], capture_output=True, text=True)
+        out = subprocess.run([ENGINE, "logs", self.container], capture_output=True, text=True)
         return out.stdout + out.stderr
 
     def start_api(self):
@@ -343,15 +348,22 @@ class Bench:
             os.chdir(self.cwd)
             for key in ("TCP_PORTS",):
                 os.environ.pop(key, None)
-        if self.container:
-            subprocess.run(["docker", "rm", "-f", self.container], capture_output=True)
+        self.stop_kumod()
         if self.sink:
             self.sink.shutdown()
             self.sink.server_close()
         # Spool and logs belong to the kumod user of the container
-        subprocess.run(["docker", "run", "--rm", "-v", f"{self.base}:/b", "--entrypoint", "rm",
+        subprocess.run([ENGINE, "run", "--rm", "-v", f"{self.base}:/b", "--entrypoint", "rm",
                         pinned_image(), "-rf", "/b/spool", "/b/logs"], capture_output=True)
         shutil.rmtree(self.base, ignore_errors=True)
+
+    def stop_kumod(self, graceful=False):
+        if self.container:
+            if graceful:
+                subprocess.run([ENGINE, "stop", "-t", "30", self.container],
+                               check=True, capture_output=True)
+            subprocess.run([ENGINE, "rm", "-f", self.container], capture_output=True)
+            self.container = None
 
     def __enter__(self):
         try:

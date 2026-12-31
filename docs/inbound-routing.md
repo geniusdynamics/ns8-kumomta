@@ -93,9 +93,8 @@ Not provided by KumoMTA, to build in the policy or next to it:
 
 - **DMARC evaluation**: no helper function. It is computed in Lua from the
   SPF and DKIM results, the `From:` domain and the `_dmarc` TXT record.
-- **Spam and virus filtering**: none built in. A scanner (rspamd, with
-  ClamAV for viruses) runs as a container of the module and is called over
-  HTTP from the policy.
+- **Spam and virus filtering**: none built in. The policy can call an
+  external Rspamd worker over HTTP.
 - **SRS** (Sender Rewriting Scheme): implemented in Lua with
   `kumo.digest`.
 
@@ -182,21 +181,12 @@ from a trusted forwarder, is rejected at the end of DATA.
 
 ### Spam and virus filtering
 
-A scanner container in the module pod, rspamd with ClamAV, pinned to
-verified version tags in `org.nethserver.images`. The policy posts the
-message to the scanner's HTTP API on the loopback and acts on the score:
-
-| Score | Action |
-|---|---|
-| below `spam_add_header_score` | deliver |
-| between the two | deliver with `X-Spam: Yes`; never forwarded, only stored or sent to a webhook |
-| over `spam_reject_score`, or a virus | reject at the end of DATA |
-
-Not implemented yet (see [Implementation status](#implementation-status)).
-The scanner is meant to be mandatory for `forward` rules: forwarding spam to Gmail or
-Outlook damages the reputation of the sending IPs, and then legitimate
-forwarded mail is blocked too. If the scanner does not answer, the message
-gets `451` instead of being forwarded unscanned.
+The implementation uses an external Rspamd worker's actions rather than the
+original design's bundled scanner and local score thresholds. Enable
+`inbound_spam_check` to scan mail for rule domains; if the scanner does not
+answer, KumoMTA returns `451` before accepting it. See [forwarding rules](forwarding.md#rules)
+for current behavior and the [shared scanner design](shared-mail-scanners.md)
+for the proposed standalone Rspamd and optional ClamAV providers.
 
 ### Forwarding
 
@@ -463,7 +453,6 @@ node.
   clustered?
 - Webhook signature: the existing `X-KumoMTA-Signature` scheme, or
   Standard Webhooks headers for receivers that already support them?
-- The scanner container in this module, or a separate module shared with
-  other mail modules?
+- Which mail modules should adopt the standalone scanner contract?
 - The end-user portal: a new module, or part of an existing application?
 - Quotas per tenant, per credential, or both?

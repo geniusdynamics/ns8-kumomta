@@ -97,6 +97,9 @@ the Rspamd Password header. Use a trusted link to the scanner as it receives
 the message content. A worker bundled with a mail server can be used if it is
 configured to serve this endpoint to KumoMTA.
 
+For the proposed standalone NS8 modules, see [shared Rspamd and ClamAV
+scanners](shared-mail-scanners.md). They use the same URL/password interface.
+
 The module scans messages under a tenant policy after admission and suppression
 checks and before DKIM signing. `no action` and `accept` continue, `reject`
 produces `550`, and `soft reject`, other actions, skipped scans and service

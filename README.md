@@ -52,6 +52,8 @@ Start with the deployment guides:
   per profile, upgrades, backup and restore order, monitoring, routine tasks
 - [docs/dependencies.md](docs/dependencies.md): startup sequence and what
   happens when each companion module is down or fails
+- [docs/shared-mail-scanners.md](docs/shared-mail-scanners.md): existing
+  Rspamd integration and proposed standalone Rspamd and ClamAV provider contracts
 
 Configure [submission guardrails](docs/submission-guardrails.md) for customer
 traffic and review the [sending platform responsibilities](docs/platform-responsibilities.md).
@@ -235,19 +237,8 @@ NS8 mail module of the node uses (ns8-mail, ns8-mailcow, ns8-postal,
 another kumomta), or that another service holds. The enabled ports are
 opened with `add-public-service` (`node:fwadm`).
 
-Port 465 (implicit TLS, SMTPS) is not offered yet. KumoMTA added it on
-2026-10-16 (commit `7ac08291`, "smtp_server: Add implicit TLS listener
-mode", issues #199 and #200): `kumo.start_esmtp_listener` takes
-`tls_mode = 'ImplicitTls'` (and `kumo.make_egress_path` the same option for
-outbound SMTPS). The reference pages carry `since('dev')` and the entry is
-in `docs/changelog/main.md`, the unreleased changelog: the newest stable
-release, `2026.09.29-b90d8bc1`, predates it, and ghcr.io has no newer dated
-tag, only the floating `main`/`dev`/`latest` and per-commit `sha-*`
-images. The module does not run development builds, so the Settings page
-shows the 465 listener as a disabled option until a stable release brings
-`tls_mode`; then the listener needs the pin upgrade, a third optional
-listener in `INIT.listeners` with `tls_mode`, its firewall port and the
-same port conflict check as 25 and 587.
+Port 465 (implicit TLS, SMTPS) is not configured by the module. The runtime
+now supports it; the module continues to offer submission with STARTTLS.
 
 ### Sending platforms
 
@@ -416,6 +407,34 @@ networks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`,
 `metrics_allowlist`. With it on, a non-empty `metrics_allowlist` limits
 the route to those networks. The password is required in every case.
 
+The same metrics reach the NS8 metrics stack without any scrape target:
+`imageroot/bin/export-metrics`, run every five minutes by
+`refresh-module-metrics.timer`, reads `http://127.0.0.1:${TCP_PORT}/metrics`
+with the `metrics` credentials from `state/secrets/metrics_password` and
+prints the Prometheus text for `node_exporter`. It drops the metric families
+whose names the node reserves (`node_`, `ns8_`, `go_`, `process_`), and prints
+nothing when no metrics password is set. See
+[docs/graylog.md](docs/graylog.md) for the log-shipping side.
+
+### Zone health (dnshelper)
+
+When `ns8-dnshelper` is installed, the module watches the MX, SPF, DKIM and
+DMARC records of its sending domains and reads dnshelper's scheduled health
+checks (`watch-records`, `get-zone-health`). The last known status is kept in
+`state/zone-health.json` and returned by `get-configuration` as
+`zone_health`: per zone `ok`, `warning`, `failed` or `unknown`, plus the node
+DNS state (`unknown` is not a failure: nothing was checked yet, or the node
+cannot reach DNS).
+
+The `dnshelper-zone-health-changed` event refreshes it, and a `failed` or
+`warning` zone is logged as a warning in the journal. Nothing is stopped
+automatically: use the status to alert and decide, for example stop sending
+for a domain whose MX or DKIM records are dead. Check it with:
+
+```bash
+runagent -m kumomta1 dnshelper-health status
+```
+
 ### Live views
 
 `get-queue-status` reads `/metrics.json` of the local API.
@@ -450,11 +469,14 @@ off.
 ### Image
 
 `ghcr.io/kumocorp/kumomta`, pinned to the newest stable release. KumoMTA
-publishes dated stable releases (`2026.09.29-b90d8bc1`) matching its
+publishes dated stable releases (`2026.12.14-73ab3827`) matching its
 GitHub releases; `latest`, `main` and `dev` are floating and are not used.
 `renovate.json` compares these tags with a regex versioning. The module
 ships no Redis: a cluster uses an external store (ns8-valkey or your own),
 and tsa-daemon comes from the same KumoMTA image.
+
+See [the December 2026 upgrade notes](docs/upgrade-2026.12.md) before
+updating an existing instance.
 
 ### Multi-node cluster
 

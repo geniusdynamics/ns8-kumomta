@@ -4,3 +4,6 @@
 # for its own (docs/openbao.md)
 - /state/openbao-client/
 - /state/openbao-kumod.env
+# A clone needs its own Rspamd grants and must rediscover its endpoints.
+- /state/secrets/scanner/
+- /state/scanner-discovery.json

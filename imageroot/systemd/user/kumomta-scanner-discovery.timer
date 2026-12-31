@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh KumoMTA scanner endpoints periodically
+
+[Timer]
+OnBootSec=2s
+OnUnitInactiveSec=10s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

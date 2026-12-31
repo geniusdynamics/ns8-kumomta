@@ -130,4 +130,10 @@ if settings["sink_enabled"]:
                      "message": "Sink mode is on: outbound mail is accepted and discarded, nothing is delivered"})
 config["warnings"] = warnings
 
+# Last known zone health of the sending domains (no secret)
+sys.path.insert(0, os.path.join(os.environ["AGENT_INSTALL_DIR"], "pypkg"))
+import kumomta_dnshelper  # noqa: E402
+
+config["zone_health"] = kumomta_dnshelper.status()
+
 json.dump(config, fp=sys.stdout)

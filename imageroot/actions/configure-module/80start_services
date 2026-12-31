@@ -19,6 +19,8 @@ systemctl --user start --no-block dns-records.service || :
 # Domain management API of the integrations (loopback, behind Traefik): it
 # reads the settings at each request, a restart is never needed here
 systemctl --user start kumomta-api.service
+systemctl --user enable --now kumomta-scanner-discovery.timer
+systemctl --user start --no-block kumomta-scanner-discovery.service
 
 # Cluster units: tsa-daemon (tsa_enabled) and the health check timer
 # (clustered); stopped and disabled otherwise

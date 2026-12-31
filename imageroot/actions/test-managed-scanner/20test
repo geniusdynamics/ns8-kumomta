@@ -1,0 +1,24 @@
+#!/usr/bin/env python3
+
+import json
+import sys
+import time
+
+import kumomta_ns8 as kumo
+import kumomta_scanner as scanner
+
+settings = kumo.load_settings()
+results = []
+if settings["scanner_mode"] != "disabled":
+    cached = scanner.snapshot()
+    for uuid in settings["scanner_providers"]:
+        endpoint = cached.get(uuid, {"state": "unavailable"})
+        credentials = scanner.binding(uuid)
+        state = scanner.endpoint_state(settings, endpoint, credentials)
+        if state == "available":
+            state = scanner.scan_endpoint(
+                endpoint, credentials, scanner.PROBE, [],
+                settings["scanner_mode"] == "antivirus", time.monotonic() + scanner.ATTEMPT_SECONDS,
+            )
+        results.append({"uuid": uuid, "state": state})
+json.dump({"providers": results}, sys.stdout)

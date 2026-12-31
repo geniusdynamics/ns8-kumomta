@@ -182,6 +182,9 @@ DEFAULTS = {
     "inbound_retention_days": 30,
     "inbound_max_attachment_mb": 10,
     "inbound_spam_check": False,
+    "scanner_mode": "disabled",
+    "scanner_providers": [],
+    "scanner_max_bytes": 10485760,
     # ns8-parsedmarc (docs/parsedmarc.md): report addresses of the DNS
     # records, instance that receives the reports of "parsedmarc" rules
     "dmarc_reports_address": "",
@@ -1889,6 +1892,7 @@ def inbound_policy_data(settings, now=None):
         "rule": by_id,
         "reply_domain": settings.get("reply_domain") or "",
         "spam_check": bool(settings.get("inbound_spam_check") and settings.get("rspamd_url")),
+        "managed_scan": settings.get("scanner_mode", "disabled") != "disabled",
         # Internal endpoints of kumomta-api: inbound store, counters,
         # reverse aliases; the token is KEYS.internal_token
         "internal_url": internal_url(),

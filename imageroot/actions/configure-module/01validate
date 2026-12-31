@@ -19,6 +19,7 @@ import sys
 from urllib.parse import urlsplit
 import agent
 import kumomta_ns8 as kumo
+import kumomta_scanner as scanner
 
 agent.set_weight(os.path.basename(__file__), 0) # Validation step, no task progress at all
 
@@ -300,6 +301,21 @@ elif any(r.get("reply_through") for r in current["inbound_rules"]):
 # Inbound store and ns8-parsedmarc (docs/inbound-api.md, docs/parsedmarc.md)
 if settings["inbound_spam_check"] and not settings["rspamd_url"]:
     error("inbound_spam_check", True, "rspamd_url_required")
+if settings["scanner_mode"] != "disabled":
+    if not settings["scanner_providers"]:
+        error("scanner_providers", [], "scanner_provider_required")
+    elif any(settings[key] != current[key] for key in
+             ("scanner_mode", "scanner_providers", "scanner_max_bytes")):
+        try:
+            providers = scanner.discover()
+            for uuid in settings["scanner_providers"]:
+                state = scanner.endpoint_state(
+                    settings, providers.get(uuid, {"state": "unavailable"}), scanner.binding(uuid),
+                )
+                if state != "available":
+                    error("scanner_providers", uuid, "scanner_" + state)
+        except Exception:
+            error("scanner_providers", [], "scanner_unavailable")
 for key in ("dmarc_reports_address", "tls_reports_address"):
     value = (settings[key] or "").strip()
     if value and not kumo.EMAIL_RE.match(value.lower()):

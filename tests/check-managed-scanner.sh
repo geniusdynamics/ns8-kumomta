@@ -1,6 +1,7 @@
 #!/bin/bash
 # Runs only in the disposable NS8 test guest, as its administrator.
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo "Scanner fixture failed at line $LINENO" >&2' ERR
 umask 077
 
 module=$1
@@ -25,9 +26,9 @@ cleanup() {
     rmdir "$work"
 }
 
-[[ $(redis HEXISTS cluster/module_node "$provider") == 0 ]]
-[[ $(redis HEXISTS cluster/module_uuid "$provider") == 0 ]]
-[[ $(redis EXISTS "$key") == 0 ]]
+[[ $(redis-cli --raw HEXISTS cluster/module_node "$provider") == 0 ]]
+[[ $(redis-cli --raw HEXISTS cluster/module_uuid "$provider") == 0 ]]
+[[ $(redis-cli --raw EXISTS "$key") == 0 ]]
 trap cleanup EXIT
 
 mesh=$(redis HGET node/1/vpn ip_address)

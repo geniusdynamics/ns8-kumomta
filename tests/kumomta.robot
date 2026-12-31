@@ -892,10 +892,10 @@ Check if event streaming needs existing provider instances
 Check if backup and restore preserve managed forwarding policy
     Put File    ${CURDIR}/check-managed-scanner.sh    /root/check-managed-scanner.sh
     Put File    ${CURDIR}/fake_managed_scanner.py    /root/fake_managed_scanner.py
-    ${output}    ${rc} =    Execute Command
+    ${output}    ${stderr}    ${rc} =    Execute Command
     ...    bash /root/check-managed-scanner.sh ${module_id} ${SCANNER_UUID} /root/fake_managed_scanner.py
     ...    return_rc=True    return_stderr=True    timeout=4 min
-    Should Be Equal As Integers    ${rc}    0    ${output}
+    Should Be Equal As Integers    ${rc}    0    ${output}${\n}${stderr}
     ${uuid}    ${rc} =    State file    printenv MODULE_UUID
     Should Be Equal As Integers    ${rc}    0    ${uuid}
     ${output} =    Cluster action    list-cluster-backup-endpoints

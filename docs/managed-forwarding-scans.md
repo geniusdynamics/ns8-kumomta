@@ -18,7 +18,7 @@ applies to other rule transactions as before.
 1. Install and configure `ns8-rspamd`. Its scan-only `/checkv2` endpoint
    must have its own DNS name and a matching TLS SAN. DNS must resolve only
    to the provider node's NS8 WireGuard address. Use the provider's
-   [operator guide](https://github.com/geniusdynamics/ns8-rspamd/blob/main/docs/operator.md).
+   [operator guide](https://github.com/geniusdynamics/ns8-rspamd/blob/1.0.1/docs/operator.md).
 2. For required antivirus, configure the ClamAV provider(s) and authorize
    Rspamd to use them. Enable required AV in Rspamd. KumoMTA never connects
    to ClamAV directly.
@@ -62,7 +62,8 @@ applies to other rule transactions as before.
    or configuration problem.
 
 Spam-only mode works with Rspamd 1.0.0 in `off` AV mode. Required
-antivirus needs a Rspamd build that supplies exactly one
+antivirus needs [ns8-rspamd 1.0.1](https://github.com/geniusdynamics/ns8-rspamd/releases/tag/1.0.1)
+or later with ClamAV configured. That version supplies exactly one
 `X-NS8-AV-Mode: required` header on a successful verdict after the same
 request completed its mandatory AV check. Rspamd 1.0.0 does not provide
 that proof, so KumoMTA defers in required mode with that version. A

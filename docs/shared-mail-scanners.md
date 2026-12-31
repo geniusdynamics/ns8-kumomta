@@ -1,10 +1,9 @@
 # Shared Rspamd and ClamAV scanners
 
-**Status: proposed V1 contract for the standalone modules.** KumoMTA already
-calls one external Rspamd URL. A standalone Rspamd provider can serve that
-same URL to several MTAs and, if configured, require a ClamAV result before
-returning a verdict. Installing either provider must not change the policy
-of an existing MTA. This page does not add scanners to the KumoMTA image.
+This page records the original V1 contract and the external URL workflow.
+For the current managed discovery, per-binding credentials, standby and
+required-AV setup, see [managed forwarding scans](managed-forwarding-scans.md).
+The scanner services run separately from the KumoMTA image.
 
 ## What works today
 

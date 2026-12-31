@@ -15,5 +15,10 @@ import agent.tasks
 import kumomta_ns8 as kumo
 
 data = kumo.configure_payload(kumo.load_settings())
-ret = agent.tasks.run(agent_id=os.environ['AGENT_ID'], action='configure-module', data=data)
+# Restoring into a new instance creates a fresh agent with only its initial
+# selfadm role. Submit through the cluster's Redis task queue, like core's
+# restore/add-module steps: the API server can reject this call with 403
+# while the freshly created instance is still receiving its grants.
+ret = agent.tasks.run(agent_id=os.environ['AGENT_ID'], action='configure-module',
+                      data=data, endpoint='redis://cluster-leader', check_idle_time=0)
 agent.assert_exp(ret['exit_code'] == 0, "The configure-module subtask failed!")

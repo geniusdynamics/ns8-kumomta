@@ -9,16 +9,28 @@
 # state/secrets and state/openbao.env) with every field, and Let's Encrypt
 # off: the DNS may not point to this node yet.
 
+import json
 import os
+from pathlib import Path
+import subprocess
+import tempfile
+
 import agent
-import agent.tasks
 import kumomta_ns8 as kumo
 
-data = kumo.configure_payload(kumo.load_settings())
-# Restoring into a new instance creates a fresh agent with only its initial
-# selfadm role. Submit through the cluster's Redis task queue, like core's
-# restore/add-module steps: the API server can reject this call with 403
-# while the freshly created instance is still receiving its grants.
-ret = agent.tasks.run(agent_id=os.environ['AGENT_ID'], action='configure-module',
-                      data=data, endpoint='redis://cluster-leader', check_idle_time=0)
-agent.assert_exp(ret['exit_code'] == 0, "The configure-module subtask failed!")
+data = json.dumps(kumo.configure_payload(kumo.load_settings())).encode()
+configure = Path(os.environ["AGENT_INSTALL_DIR"]) / "actions" / "configure-module"
+environment = Path(os.environ["AGENT_STATE_DIR"]) / "environment"
+
+# The restore action already runs as this module. Apply the same local
+# configuration steps synchronously without submitting a second task or
+# relying on newly created API roles and Redis subscriptions.
+with tempfile.TemporaryFile() as payload:
+    payload.write(data)
+    for step in sorted(configure.glob("[0-9][0-9]*")):
+        if not step.is_file() or not os.access(step, os.X_OK):
+            continue
+        payload.seek(0)
+        env = {**os.environ, **agent.read_envfile(environment)}
+        result = agent.run_helper(str(step), stdin=payload, stdout=subprocess.DEVNULL, env=env)
+        agent.assert_exp(result.returncode == 0, f"Restore configuration failed at {step.name}")

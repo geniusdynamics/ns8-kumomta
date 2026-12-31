@@ -90,7 +90,7 @@
     "cluster_relay_off": "Cluster relay is off",
     "cluster_relay_off_description": "The cluster network is not trusted and the submission service is not published: the cluster Email notifications settings no longer list this MTA. Applications must authenticate with an SMTP user or come from a trusted network",
     "implicit_tls": "Implicit TLS listener (SMTPS, port 465)",
-    "implicit_tls_tooltip": "Not available yet: KumoMTA added implicit TLS listeners (tls_mode = ImplicitTls) in October 2026, after its newest stable release 2026.09.29. It will be offered once a stable KumoMTA release includes it. Use the submission listener with STARTTLS meanwhile",
+    "implicit_tls_tooltip": "The module does not configure implicit TLS on port 465. Use the submission listener with STARTTLS.",
     "implicit_tls_unavailable": "Needs a newer KumoMTA release",
     "testing": "Testing",
     "sink_enabled": "Sink mode (testing)",

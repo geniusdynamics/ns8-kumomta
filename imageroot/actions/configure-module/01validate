@@ -154,8 +154,11 @@ for rule in data.get("shaping", []):
     if rule.get("max_message_rate") and not kumo.RATE_RE.match(rule["max_message_rate"]):
         error("shaping", rule["max_message_rate"], "invalid_rate")
 for field in ("retry_interval", "max_age"):
-    if not kumo.DURATION_RE.match(settings[field]):
-        error(field, settings[field], "invalid_duration")
+    duration = settings[field]
+    if not kumo.DURATION_RE.fullmatch(duration) or (
+        field == "retry_interval" and re.match(r"0+ *[a-z]", duration)
+    ):
+        error(field, duration, "invalid_duration")
 
 # Webhook
 if settings["webhook_enabled"] and not settings["webhook_url"].startswith(("http://", "https://")):

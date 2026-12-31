@@ -18,7 +18,7 @@ reponame="kumomta"
 # tags as its GitHub releases: no semver tag exists. renovate.json compares
 # them with a regex versioning (date part only)
 # renovate: datasource=docker packageName=ghcr.io/kumocorp/kumomta
-KUMOMTA_VERSION=2026.09.29-b90d8bc1
+KUMOMTA_VERSION=2026.12.14-73ab3827
 # Node.js 25+ no longer ships Corepack, install it from npm
 # renovate: datasource=npm packageName=corepack
 corepack_version=0.36.0

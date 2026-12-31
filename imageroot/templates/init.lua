@@ -558,7 +558,8 @@ if INIT.events and INIT.events.kafka then
 end
 
 kumo.on('init', function()
-  -- LocalDisk is the KumoMTA default: one file per message
+  -- Preserve the on-disk queue format of existing installations. Changing
+  -- it requires an explicit spool migration before LocalDisk is removed.
   kumo.define_spool {
     name = 'data',
     kind = 'LocalDisk',

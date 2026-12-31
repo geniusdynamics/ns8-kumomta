@@ -9,9 +9,26 @@
 # route. Errors are ignored: the module is going away.
 
 import os
+import subprocess
 import sys
 import agent
 import agent.tasks
+
+# Stop timers before the daemons so none can restart a service while NS8
+# is tearing down the module's systemd user session.
+agent.assert_exp(subprocess.run(
+    ["systemctl", "--user", "stop",
+     "dns-records.timer", "kumomta-logs-cleanup.timer",
+     "kumomta-cluster-check.timer", "kumomta-openbao-client.timer",
+     "kumomta-scanner-discovery.timer"],
+).returncode == 0, "Cannot stop KumoMTA timers")
+agent.assert_exp(subprocess.run(
+    ["systemctl", "--user", "stop",
+     "dns-records.service", "kumomta-logs-cleanup.service",
+     "kumomta-cluster-check.service", "kumomta-openbao-client.service",
+     "kumomta-scanner-discovery.service", "kumomta-api.service",
+     "kumomta-tsa.service", "kumomta.service"],
+).returncode == 0, "Cannot stop KumoMTA services")
 
 agent.remove_public_service(os.environ['MODULE_ID'])
 

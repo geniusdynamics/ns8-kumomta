@@ -79,9 +79,12 @@ substitute for the per-message proof.
 - Scanner rejection (spam or malware) gives `550`; greylisting, incomplete
   inspection, certificate or credential failure and any unrecognized result
   give `451`. The helper never follows redirects. A missing primary, transport
-  interruption, or scanner `429`/`503` can use one configured standby within
-  the same eight-second budget. A protocol, size, trust or identity failure
-  cannot use a standby to turn the failure into acceptance.
+  interruption or scanner `429` can use one configured standby within the
+  same eight-second budget. Spam-only mode can also use a standby on `503`.
+  Required-AV mode defers on `503`: Rspamd uses that code for both temporary
+  outages and incomplete antivirus inspection. Rspamd still manages
+  failover between its own ClamAV providers. A protocol, size, trust or
+  identity failure cannot use a standby to turn the failure into acceptance.
 - Discovery is refreshed on provider change and periodically. The helper
   connects to the verified WireGuard address directly and verifies TLS
   against the approved name and that binding's CA. If a provider changes

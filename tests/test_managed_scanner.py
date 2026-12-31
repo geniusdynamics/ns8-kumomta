@@ -1,5 +1,6 @@
 import base64
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
 import os
 from pathlib import Path
 import ssl
@@ -11,7 +12,8 @@ import time
 import unittest
 from unittest.mock import MagicMock, patch
 
-from kumod_bench import kumo
+from kumod_bench import Bench, docker_available, kumo, message
+from test_inbound_policy import KEY, SRS, ZONES, rule
 import kumomta_scanner as scanner
 
 PRIMARY = "e7402894-8fbb-4f45-ad7e-4cda4dc06da4"
@@ -100,6 +102,7 @@ class ManagedScannerTest(unittest.TestCase):
                 self.server.status = code
                 self.server.extra = [("Location", "/unexpected")]
                 self.assertEqual(self.call(), result)
+        self.assertEqual(self.call(required=True), "incomplete")
         self.assertTrue(all(item[0] == "/checkv2" for item in self.server.requests))
 
     def test_required_av_proof_is_exact_and_applies_to_reject(self):
@@ -157,6 +160,28 @@ class ManagedScannerTest(unittest.TestCase):
             self.assertEqual(scanner.scan(dict(settings, scanner_max_bytes=3), b"body", []), "size")
             call.assert_not_called()
 
+    def test_gateway_503_uses_standby_only_in_spam_mode(self):
+        settings = dict(kumo.DEFAULTS, scanner_providers=[PRIMARY, STANDBY])
+        self.server.status = 503
+        scan_endpoint = scanner.scan_endpoint
+
+        for mode, av, expected, attempts in [
+            ("antivirus", "required", "incomplete", 1),
+            ("spam", "off", "pass", 2),
+        ]:
+            with self.subTest(mode=mode):
+                primary = dict(self.endpoint, av_mode=av)
+                standby = dict(primary, module="rspamd2")
+
+                def call(endpoint, *args):
+                    return "pass" if endpoint is standby else scan_endpoint(endpoint, *args)
+
+                with patch.object(scanner, "snapshot", return_value={PRIMARY: primary, STANDBY: standby}), \
+                        patch.object(scanner, "binding", return_value=self.credentials), \
+                        patch.object(scanner, "scan_endpoint", side_effect=call) as mocked:
+                    self.assertEqual(scanner.scan(dict(settings, scanner_mode=mode), b"body", []), expected)
+                    self.assertEqual(mocked.call_count, attempts)
+
     def test_discovery_rejects_changed_identity_and_expired_data(self):
         raw = {"host": "10.5.4.2", "node": "2", "module_uuid": PRIMARY,
                "version": "1", "scheme": "https", "port": "20000", "path": "/checkv2",
@@ -185,3 +210,53 @@ class ManagedScannerTest(unittest.TestCase):
             self.assertEqual(scanner.binding(STANDBY), {})
             with patch.dict(os.environ, MODULE_UUID=STANDBY):
                 self.assertEqual(scanner.binding(PRIMARY), {})
+
+    @unittest.skipUnless(docker_available(), "Container engine is not available")
+    def test_smtp_transaction_scanned_once_before_fanout(self):
+        bench = Bench(api=True, secrets={"srs_key": KEY}, dns_zones=ZONES)
+        bench.settings.update(
+            scanner_mode="antivirus",
+            scanner_providers=[PRIMARY],
+            srs_domain=SRS,
+            reply_domain="reply.bench.test",
+            inbound_routes=[{"domain": "relay.bench.test", "host": bench.sink_host, "port": bench.sink_port}],
+            forward_destinations=[{"id": "d1", "address": "target@dest.bench.test", "status": "verified", "owner": ""}],
+            inbound_rules=[
+                rule("exact", "alias.bench.test", "exact", "forward", destinations=["d1"]),
+                rule("catch", "catch.bench.test", "", "forward", match="catch_all", destinations=["d1"]),
+                rule("mask", "mask.bench.test", "mask", "forward", destinations=["d1"], reply_through=True),
+            ],
+        )
+        sender = "sender@sender.test"
+        primary = "exact@alias.bench.test"
+        mixed = [primary, "anything@catch.bench.test", "mask@mask.bench.test", "other@relay.bench.test"]
+        raw = message(sender, primary, "Original before forwarding").encode()
+        with patch.dict(os.environ, MODULE_UUID=CONSUMER), bench, \
+                patch.dict(sys.modules, {"kumomta_ns8": kumo}):
+            scanner.provision(dict(self.credentials, uuid=PRIMARY))
+            scanner.DISCOVERY.write_text(json.dumps({
+                "expires": time.time() + 60, "endpoints": {PRIMARY: self.endpoint},
+            }))
+
+            # Required AV rejects stale discovery that still says required.
+            self.assertEqual(bench.send(sender, [primary], raw)["DATA"][0], 451)
+            self.server.extra = [("X-NS8-AV-Mode", "required")]
+            self.server.body = REJECT
+            self.assertEqual(bench.send(sender, mixed, raw)["DATA"][0], 550)
+            self.assertEqual(self.server.requests[-1][1].get_all("Rcpt"), mixed)
+            self.assertEqual(self.server.requests[-1][2], raw)
+            self.assertEqual(len(self.server.requests), 2)
+            self.assertEqual(bench.sink.messages, [])
+
+            self.server.body = PASS
+            result = bench.send(sender, mixed, raw)
+            self.assertEqual(result["DATA"][0], 250, result)
+            self.assertEqual(len(self.server.requests), 3)
+            deliveries = bench.sink.wait(2)
+            self.assertTrue(any("target@dest.bench.test" in x["recipients"] for x in deliveries))
+            self.assertTrue(any("other@relay.bench.test" in x["recipients"] for x in deliveries))
+
+            scanner.DISCOVERY.unlink()
+            self.assertEqual(bench.send(sender, [primary], raw)["DATA"][0], 451)
+            self.assertEqual(bench.send(sender, ["other@relay.bench.test"], raw)["DATA"][0], 250)
+            self.assertEqual(len(self.server.requests), 3)

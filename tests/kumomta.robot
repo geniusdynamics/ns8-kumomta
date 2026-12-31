@@ -32,6 +32,7 @@ ${METRICS_PASS}    CiMetricsPass2026
 # destination of DEFER_DOMAIN, the envelope sender becomes SRS_DOMAIN
 ${ALIAS_DOMAIN}    alias.ns8-ci.test
 ${SRS_DOMAIN}      fwd.ns8-ci.test
+${SCANNER_UUID}    e7402894-8fbb-4f45-ad7e-4cda4dc06da4
 
 *** Keywords ***
 Run action
@@ -178,6 +179,13 @@ State file
     ...    return_rc=True
     RETURN    ${output}    ${rc}
 
+Cluster action
+    [Arguments]    ${action}    ${data}={}
+    ${output}  ${rc} =    Execute Command    api-cli run cluster/${action} --data '${data}'
+    ...    return_rc=True    timeout=4 min
+    Should Be Equal As Integers    ${rc}    0    ${action} failed: ${output}
+    RETURN    ${output}
+
 *** Test Cases ***
 Check if kumomta is installed correctly
     ${initial_image} =    Set Variable If    $SCENARIO == 'update'    ${RELEASE_IMAGE}    ${IMAGE_URL}
@@ -204,6 +212,9 @@ Check if a populated standalone instance survives the update
     Should Be Equal As Integers    ${rc}  0    ${hashes_before}
     Submit    before-update@${DEFER_DOMAIN}
     Wait Until Keyword Succeeds    2 min    5 sec    Domain is queued    ${DEFER_DOMAIN}
+    ${output}    ${rc} =    State file
+    ...    python3 -c 'import kumomta_ns8 as k; s = k.load_settings(); s["retry_interval"] = "00 minutes"; k.save_settings(s)'
+    Should Be Equal As Integers    ${rc}    0    ${output}
     ${output}  ${rc} =    Execute Command
     ...    api-cli run update-module --data '{"force":true,"module_url":"${IMAGE_URL}","instances":["${module_id}"]}'
     ...    return_rc=True
@@ -222,6 +233,18 @@ Check if a populated standalone instance survives the update
     ${hashes_after}  ${rc} =    State file    sha256sum secrets/smtp_users.toml dkim/${TEST_DOMAIN}/ci1.key
     Should Be Equal As Integers    ${rc}  0    ${hashes_after}
     Should Be Equal    ${hashes_after}    ${hashes_before}
+
+Check if invalid retry and managed scanner settings are rejected
+    ${output} =    Action fails    configure-module    {"retry_interval":"00 minutes"}
+    Should Contain    ${output}    invalid_duration
+    ${output} =    Action fails    configure-module    {"scanner_mode":"antivirus"}
+    Should Contain    ${output}    scanner_provider_required
+    ${output} =    Action fails    configure-module    {"scanner_mode":"spam","scanner_providers":["${SCANNER_UUID}"]}
+    Should Contain    ${output}    scanner_unavailable
+    ${config} =    Get configuration
+    Should Be Equal    ${config}[scanner_mode]    disabled
+    ${result} =    Run action    test-managed-scanner
+    Should Be Empty    ${result}[providers]
 
 Check if the configuration reads back without secrets
     ${output}  ${rc} =    Execute Command    api-cli run module/${module_id}/get-configuration --data '{}'
@@ -866,8 +889,45 @@ Check if event streaming needs existing provider instances
     ${config} =    Get configuration
     Should Be Equal    ${config}[events_mode]    off
 
+Check if backup and restore preserve managed forwarding policy
+    Put File    ${CURDIR}/check-managed-scanner.sh    /root/check-managed-scanner.sh
+    Put File    ${CURDIR}/fake_managed_scanner.py    /root/fake_managed_scanner.py
+    ${output}    ${rc} =    Execute Command
+    ...    bash /root/check-managed-scanner.sh ${module_id} ${SCANNER_UUID} /root/fake_managed_scanner.py
+    ...    return_rc=True    return_stderr=True    timeout=4 min
+    Should Be Equal As Integers    ${rc}    0    ${output}
+    ${uuid}    ${rc} =    State file    printenv MODULE_UUID
+    Should Be Equal As Integers    ${rc}    0    ${uuid}
+    ${output} =    Cluster action    list-cluster-backup-endpoints
+    ${url} =    Evaluate    json.loads($output)["endpoints"][0]["url"]    modules=json
+    ${output} =    Cluster action    add-backup-repository
+    ...    {"name":"kumomta-ci","provider":"cluster","url":"${url}","password":"","parameters":{}}
+    ${repo} =    Evaluate    json.loads($output)["id"]    modules=json
+    ${backup} =    Cluster action    add-backup
+    ...    {"name":"kumomta-ci","repository":"${repo}","schedule":"daily","retention":1,"instances":["${module_id}"],"enabled":true}
+    Cluster action    run-backup    {"id":${backup}}
+    ${out}    ${rc} =    Execute Command    remove-module --no-preserve ${module_id}
+    ...    return_rc=True    timeout=4 min
+    Should Be Equal As Integers    ${rc}    0    ${out}
+    ${output} =    Cluster action    restore-module
+    ...    {"repository":"${repo}","path":"kumomta/${uuid}","snapshot":"","node":1,"replace":false}
+    ${restored} =    Evaluate    json.loads($output)["module_id"]    modules=json
+    Set Suite Variable    ${module_id}    ${restored}
+    ${config} =    Get configuration
+    Should Be Equal    ${config}[scanner_mode]    antivirus
+    Should Be Equal    ${config}[scanner_providers][0]    ${SCANNER_UUID}
+    ${ready}    ${rc} =    State file    systemctl --user is-active kumomta.service
+    Should Be Equal As Integers    ${rc}    0    ${ready}
+    ${mode}    ${rc} =    State file    stat -c %a secrets/scanner/${SCANNER_UUID}.json
+    Should Be Equal As Integers    ${rc}    0
+    Should Be Equal    ${mode}    600
+    ${result} =    Run action    test-managed-scanner
+    Should Be Equal    ${result}[providers][0][state]    unavailable
+    ${result} =    Run action    list-scanner-providers
+    Should Be True    ${result}[providers][0][credential_set]
+
 Check if kumomta is removed correctly
     ${rc} =    Execute Command    remove-module --no-preserve ${module_id}
     ...    return_rc=True  return_stdout=False
     Should Be Equal As Integers    ${rc}  0
-    Execute Command    rm -f ${CHECK} ${FAKE_BAO} ${FAKE_HOOK} ${HOOK_FILE}
+    Execute Command    rm -f ${CHECK} ${FAKE_BAO} ${FAKE_HOOK} ${HOOK_FILE} /root/check-managed-scanner.sh /root/fake_managed_scanner.py

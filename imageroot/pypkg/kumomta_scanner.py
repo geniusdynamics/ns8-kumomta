@@ -240,6 +240,11 @@ def scan_endpoint(endpoint, credentials, raw, envelope, required, deadline):
                     conn.endheaders(raw)
                     with conn.getresponse() as response:
                         if response.status != 200:
+                            # With mandatory AV, Rspamd 1.0.1 maps both an
+                            # incomplete inspection and an unavailable engine
+                            # to 503. Do not rescan an ambiguous result.
+                            if required and response.status == 503:
+                                return "incomplete"
                             return {
                                 429: "retry", 503: "retry", 401: "auth", 403: "auth",
                                 413: "size", 422: "incomplete",

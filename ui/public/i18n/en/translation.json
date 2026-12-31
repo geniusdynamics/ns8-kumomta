@@ -625,7 +625,7 @@
     "scanner_primary": "Primary Rspamd instance",
     "scanner_choose": "Choose an instance",
     "scanner_standby": "Standby Rspamd instance",
-    "scanner_standby_helper": "Optional. Use an equivalent scanner on temporary connection failures.",
+    "scanner_standby_helper": "Use an equivalent Rspamd instance for eligible temporary failures. When antivirus is required, a Rspamd 503 defers mail; Rspamd manages its own ClamAV standby.",
     "scanner_none": "None",
     "scanner_max_bytes": "Maximum message size for scanning (bytes)",
     "scanner_max_bytes_helper": "Use a limit both scanners support, from 1024 to 10485760 bytes. Larger protected messages are deferred.",

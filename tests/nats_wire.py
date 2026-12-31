@@ -17,6 +17,7 @@ import time
 
 # The image of ns8-nats (docs/events.md)
 NATS_IMAGE = "docker.io/library/nats:2.15.3-alpine3.22"
+ENGINE = os.environ.get("KUMOD_BENCH_ENGINE", "docker")
 
 
 class NatsServer:
@@ -38,9 +39,9 @@ class NatsServer:
             fp.write(conf)
         os.chmod(self.dir, 0o755)
         os.chmod(os.path.join(self.dir, "nats.conf"), 0o644)
-        if subprocess.run(["docker", "image", "inspect", NATS_IMAGE], capture_output=True).returncode:
-            subprocess.run(["docker", "pull", "-q", NATS_IMAGE], check=True, capture_output=True)
-        out = subprocess.run(["docker", "run", "--detach", "--network=host", "-v", f"{self.dir}:/etc/nb:ro",
+        if subprocess.run([ENGINE, "image", "inspect", NATS_IMAGE], capture_output=True).returncode:
+            subprocess.run([ENGINE, "pull", "-q", NATS_IMAGE], check=True, capture_output=True)
+        out = subprocess.run([ENGINE, "run", "--detach", "--network=host", "-v", f"{self.dir}:/etc/nb:ro",
                               NATS_IMAGE, "-c", "/etc/nb/nats.conf"], check=True, capture_output=True, text=True)
         self.container = out.stdout.strip()
         end = time.time() + timeout
@@ -55,12 +56,12 @@ class NatsServer:
     def logs(self):
         if not self.container:
             return ""
-        out = subprocess.run(["docker", "logs", self.container], capture_output=True, text=True)
+        out = subprocess.run([ENGINE, "logs", self.container], capture_output=True, text=True)
         return out.stdout + out.stderr
 
     def stop(self):
         if self.container:
-            subprocess.run(["docker", "rm", "-f", self.container], capture_output=True)
+            subprocess.run([ENGINE, "rm", "-f", self.container], capture_output=True)
             self.container = None
 
 

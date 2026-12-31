@@ -18,9 +18,11 @@ arm64.
   flag. Unbound is deprecated. A failed inbound STARTTLS handshake now
   closes the connection; a destination's MTA-STS or DANE policy cannot
   lower the configured TLS posture.
-- **Retry and shaping:** Set a positive retry interval before upgrading
-  (the default is `20m`). Zero retry intervals are no longer accepted by
-  kumod. Integer arguments reject fractions. In custom provider-block
+- **Retry and shaping:** Zero retry intervals are no longer accepted by
+  kumod. If an older installation saved a zero retry interval, the module
+  now loads it as its `20m` default so the existing queue can start. New
+  requests to set a zero retry interval are rejected. Integer arguments
+  reject fractions. In custom provider-block
   shaping automation, `SetConfig` now targets the MX site; use
   `SetDomainConfig` for the triggering domain or `SetProviderConfig`
   for the entire provider. The module does not generate those automations.

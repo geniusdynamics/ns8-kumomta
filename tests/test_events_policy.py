@@ -18,7 +18,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from kumod_bench import Bench, docker_available, free_port, kumo, message  # noqa: E402
+from kumod_bench import ENGINE, Bench, docker_available, free_port, kumo, message  # noqa: E402
 from nats_wire import NatsClient, NatsServer, header  # noqa: E402
 
 MODULE_ID = "kumomta1"
@@ -146,9 +146,9 @@ class KafkaSinkTest(unittest.TestCase):
         cls.env = patch.dict(os.environ, {"MODULE_ID": MODULE_ID})
         cls.env.start()
         cls.kafka = None
-        if subprocess.run(["docker", "image", "inspect", KAFKA_IMAGE], capture_output=True).returncode:
-            subprocess.run(["docker", "pull", "-q", KAFKA_IMAGE], check=True, capture_output=True)
-        out = subprocess.run(["docker", "run", "--detach", "--network=host", KAFKA_IMAGE],
+        if subprocess.run([ENGINE, "image", "inspect", KAFKA_IMAGE], capture_output=True).returncode:
+            subprocess.run([ENGINE, "pull", "-q", KAFKA_IMAGE], check=True, capture_output=True)
+        out = subprocess.run([ENGINE, "run", "--detach", "--network=host", KAFKA_IMAGE],
                              check=True, capture_output=True, text=True)
         cls.kafka = out.stdout.strip()
         cls.wait_kafka()
@@ -165,7 +165,7 @@ class KafkaSinkTest(unittest.TestCase):
     def wait_kafka(cls, timeout=90):
         end = time.time() + timeout
         while time.time() < end:
-            out = subprocess.run(["docker", "exec", cls.kafka, "/opt/kafka/bin/kafka-topics.sh",
+            out = subprocess.run([ENGINE, "exec", cls.kafka, "/opt/kafka/bin/kafka-topics.sh",
                                   "--bootstrap-server", "127.0.0.1:9092", "--list"], capture_output=True)
             if out.returncode == 0:
                 return
@@ -177,7 +177,7 @@ class KafkaSinkTest(unittest.TestCase):
         if getattr(cls, "bench", None):
             cls.bench.__exit__(None, None, None)
         if cls.kafka:
-            subprocess.run(["docker", "rm", "-f", cls.kafka], capture_output=True)
+            subprocess.run([ENGINE, "rm", "-f", cls.kafka], capture_output=True)
         cls.env.stop()
 
     def test_records_are_produced_with_the_message_id_as_key(self):
@@ -188,7 +188,7 @@ class KafkaSinkTest(unittest.TestCase):
         lines = []
         end = time.time() + 90
         while time.time() < end:
-            out = subprocess.run(["docker", "exec", self.kafka, "/opt/kafka/bin/kafka-console-consumer.sh",
+            out = subprocess.run([ENGINE, "exec", self.kafka, "/opt/kafka/bin/kafka-console-consumer.sh",
                                   "--bootstrap-server", "127.0.0.1:9092", "--topic", "kumomta.logs",
                                   "--from-beginning", "--timeout-ms", "8000", "--property", "print.key=true",
                                   "--property", "key.separator=|"], capture_output=True, text=True)

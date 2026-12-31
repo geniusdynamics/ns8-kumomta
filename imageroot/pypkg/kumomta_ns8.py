@@ -182,6 +182,9 @@ DEFAULTS = {
     "inbound_retention_days": 30,
     "inbound_max_attachment_mb": 10,
     "inbound_spam_check": False,
+    "scanner_mode": "disabled",
+    "scanner_providers": [],
+    "scanner_max_bytes": 10485760,
     # ns8-parsedmarc (docs/parsedmarc.md): report addresses of the DNS
     # records, instance that receives the reports of "parsedmarc" rules
     "dmarc_reports_address": "",
@@ -238,7 +241,7 @@ LIMIT_FIELDS = ["per_minute", "per_hour", "per_day", "max_connections"]
 PERIODS = {"per_minute": "min", "per_hour": "h", "per_day": "d"}
 
 RATE_RE = re.compile(r"^[0-9]+/(s|sec|second|m|min|minute|h|hr|hour|d|day)$")
-DURATION_RE = re.compile(r"^[0-9]+ ?(s|sec|secs|seconds|m|min|mins|minutes|h|hr|hrs|hours|d|day|days|w|week|weeks)$")
+DURATION_RE = re.compile(r"^([0-9]+) ?(s|sec|secs|seconds|m|min|mins|minutes|h|hr|hrs|hours|d|day|days|w|week|weeks)$")
 HOSTNAME_RE = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 DOMAIN_RE = re.compile(r"^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 SELECTOR_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
@@ -319,6 +322,12 @@ def load_settings():
             settings.update(json.load(fp))
     except FileNotFoundError:
         pass
+    # Older configure-module accepted zero, which the December runtime
+    # refuses. Recover legacy queues with the default, without changing
+    # their on-disk data. Explicitly submitting zero still fails validation.
+    retry = DURATION_RE.fullmatch(settings["retry_interval"])
+    if retry and not retry[1].strip("0"):
+        settings["retry_interval"] = DEFAULTS["retry_interval"]
     return settings
 
 
@@ -1889,6 +1898,7 @@ def inbound_policy_data(settings, now=None):
         "rule": by_id,
         "reply_domain": settings.get("reply_domain") or "",
         "spam_check": bool(settings.get("inbound_spam_check") and settings.get("rspamd_url")),
+        "managed_scan": settings.get("scanner_mode", "disabled") != "disabled",
         # Internal endpoints of kumomta-api: inbound store, counters,
         # reverse aliases; the token is KEYS.internal_token
         "internal_url": internal_url(),

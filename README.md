@@ -237,19 +237,8 @@ NS8 mail module of the node uses (ns8-mail, ns8-mailcow, ns8-postal,
 another kumomta), or that another service holds. The enabled ports are
 opened with `add-public-service` (`node:fwadm`).
 
-Port 465 (implicit TLS, SMTPS) is not offered yet. KumoMTA added it on
-2026-10-16 (commit `7ac08291`, "smtp_server: Add implicit TLS listener
-mode", issues #199 and #200): `kumo.start_esmtp_listener` takes
-`tls_mode = 'ImplicitTls'` (and `kumo.make_egress_path` the same option for
-outbound SMTPS). The reference pages carry `since('dev')` and the entry is
-in `docs/changelog/main.md`, the unreleased changelog: the newest stable
-release, `2026.09.29-b90d8bc1`, predates it, and ghcr.io has no newer dated
-tag, only the floating `main`/`dev`/`latest` and per-commit `sha-*`
-images. The module does not run development builds, so the Settings page
-shows the 465 listener as a disabled option until a stable release brings
-`tls_mode`; then the listener needs the pin upgrade, a third optional
-listener in `INIT.listeners` with `tls_mode`, its firewall port and the
-same port conflict check as 25 and 587.
+Port 465 (implicit TLS, SMTPS) is not configured by the module. The runtime
+now supports it; the module continues to offer submission with STARTTLS.
 
 ### Sending platforms
 
@@ -480,11 +469,14 @@ off.
 ### Image
 
 `ghcr.io/kumocorp/kumomta`, pinned to the newest stable release. KumoMTA
-publishes dated stable releases (`2026.09.29-b90d8bc1`) matching its
+publishes dated stable releases (`2026.12.14-73ab3827`) matching its
 GitHub releases; `latest`, `main` and `dev` are floating and are not used.
 `renovate.json` compares these tags with a regex versioning. The module
 ships no Redis: a cluster uses an external store (ns8-valkey or your own),
 and tsa-daemon comes from the same KumoMTA image.
+
+See [the December 2026 upgrade notes](docs/upgrade-2026.12.md) before
+updating an existing instance.
 
 ### Multi-node cluster
 

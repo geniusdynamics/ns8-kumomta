@@ -14,6 +14,8 @@ starting with `sales-` go to `owner@gmail.com`; any other address of
 
 Related guides:
 
+- [Managed forwarding scans](managed-forwarding-scans.md): opt-in spam
+  scanning with Rspamd and optional required ClamAV inspection.
 - [inbound-api.md](inbound-api.md): rules that store messages, send them to
   an application as signed webhook events, or hand DMARC reports to
   ns8-parsedmarc; the HTTPS API of the integrations;

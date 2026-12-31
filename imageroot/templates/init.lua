@@ -558,7 +558,8 @@ if INIT.events and INIT.events.kafka then
 end
 
 kumo.on('init', function()
-  -- LocalDisk is the KumoMTA default: one file per message
+  -- Preserve the on-disk queue format of existing installations. Changing
+  -- it requires an explicit spool migration before LocalDisk is removed.
   kumo.define_spool {
     name = 'data',
     kind = 'LocalDisk',
@@ -972,6 +973,38 @@ end
 
 -- Rspamd scan of an inbound message (inbound_spam_check, with the worker
 -- of rspamd_url): the Rspamd action, or nil when the scan failed
+local function scanner_message(request, msg, conn_meta)
+  request = request
+    :header('From', address_string(msg:sender()))
+    :header('Helo', (conn_meta and conn_meta:get_meta 'ehlo_domain') or '')
+    :header('Hostname', INIT.hostname)
+  local ip = peer_ip(conn_meta or msg)
+  if ip and ip ~= '' then
+    request = request:header('IP', ip)
+  end
+  for _, rcpt in ipairs(msg:recipient_list()) do
+    request = request:header('Rcpt', address_string(rcpt))
+  end
+  return request
+end
+
+local function managed_scan(msg, conn_meta)
+  local ok, verdict = pcall(function()
+    local request = internal_request('POST', '/managed-scan', msg:get_data(), 'application/octet-stream')
+    local response = scanner_message(request, msg, conn_meta):send()
+    if response:status_code() == 200 then
+      return kumo.serde.json_parse(response:text()).verdict
+    end
+  end)
+  if ok and verdict == 'pass' then
+    return
+  end
+  if ok and verdict == 'reject' then
+    kumo.reject(550, '5.7.1 message rejected by mail scanner')
+  end
+  kumo.reject(451, '4.7.1 mail scan incomplete, try again later')
+end
+
 local function inbound_scan(msg, conn_meta)
   local cfg = policy_data('submission-guard.toml')
   if not cfg.rspamd_url or cfg.rspamd_url == '' then
@@ -980,17 +1013,8 @@ local function inbound_scan(msg, conn_meta)
   local ok, result = pcall(function()
     local request = internal_client:post(cfg.rspamd_url)
       :header('Content-Type', 'application/octet-stream')
-      :header('From', address_string(msg:sender()))
-      :header('Helo', (conn_meta and conn_meta:get_meta 'ehlo_domain') or '')
-      :header('Hostname', INIT.hostname)
       :body(msg:get_data())
-    local ip = peer_ip(conn_meta or msg)
-    if ip and ip ~= '' then
-      request = request:header('IP', ip)
-    end
-    for _, rcpt in ipairs(msg:recipient_list()) do
-      request = request:header('Rcpt', address_string(rcpt))
-    end
+    request = scanner_message(request, msg, conn_meta)
     if cfg.rspamd_password then
       request = request:header('Password', kumo.secrets.load(SECRETS .. '/rspamd_password'))
     end
@@ -1345,6 +1369,24 @@ end
 -- message, and the inbound spam check scans the message once.
 kumo.on('smtp_server_data', function(msg, conn_meta)
   local data = inbound_data()
+  local recipients = msg:recipient_list()
+  local rules, managed = {}, false
+  for i, recipient in ipairs(recipients) do
+    local domain = string.lower(recipient.domain or '')
+    local rule, handled = find_inbound_rule(recipient.user, domain)
+    if handled then
+      rules[i] = rule
+    end
+    if data.managed_scan and (is_reply_domain(domain) or is_srs_domain(domain)
+      or (rule and rule.action == 'forward')) then
+      managed = true
+    end
+  end
+  -- One verdict for the original transaction and recipient list. Reject
+  -- before counters, reverse-alias creation, fan-out or message rewrites.
+  if managed then
+    managed_scan(msg, conn_meta)
+  end
   local expanded, fanout, seen = {}, {}, {}
   local changed, inbound = false, false
   local function add(addr)
@@ -1354,14 +1396,13 @@ kumo.on('smtp_server_data', function(msg, conn_meta)
       table.insert(expanded, addr)
     end
   end
-  for _, recipient in ipairs(msg:recipient_list()) do
+  for i, recipient in ipairs(recipients) do
     local addr = address_string(recipient)
-    local domain = string.lower(recipient.domain or '')
-    local rule, handled = find_inbound_rule(recipient.user, domain)
-    if handled and rule then
+    local rule = rules[i]
+    if rule then
       inbound = true
     end
-    if handled and rule and rule.action == 'forward' and #(rule.to or {}) > 0 then
+    if rule and rule.action == 'forward' and #(rule.to or {}) > 0 then
       local hit = rule_hit(msg, rule, string.lower(addr))
       for _, to in ipairs(rule.to) do
         local key = string.lower(to)
@@ -1377,7 +1418,7 @@ kumo.on('smtp_server_data', function(msg, conn_meta)
       end
       changed = true
     else
-      if handled and rule and rule.action ~= 'reject' and rule.action ~= 'unverified'
+      if rule and rule.action ~= 'reject' and rule.action ~= 'unverified'
         and rule.action ~= 'drop' then
         rule_hit(msg, rule, string.lower(addr))
       end
@@ -1388,7 +1429,7 @@ kumo.on('smtp_server_data', function(msg, conn_meta)
     msg:set_recipient(expanded)
     msg:set_meta('ns8_fanout', fanout)
   end
-  if inbound and data.spam_check then
+  if not managed and inbound and data.spam_check then
     local scan = inbound_scan(msg, conn_meta)
     if not scan then
       kumo.reject(451, '4.7.1 spam check unavailable, try again later')

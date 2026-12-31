@@ -744,6 +744,17 @@
         "inbound_spam_check": {
             "type": "boolean"
         },
+        "scanner_mode": {
+            "type": "string",
+            "enum": ["disabled", "spam", "antivirus"]
+        },
+        "scanner_providers": {
+            "type": "array",
+            "items": {"type": "string"}
+        },
+        "scanner_max_bytes": {
+            "type": "integer"
+        },
         "dmarc_reports_address": {
             "type": "string"
         },

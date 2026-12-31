@@ -55,6 +55,7 @@ import threading
 import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import kumomta_scanner as scanner
 
 import kumomta_ns8 as kumo
 import kumomta_inbound as inbound
@@ -341,10 +342,13 @@ class Handler(BaseHTTPRequestHandler):
         if self.client_address[0] not in ("127.0.0.1", "::1") or self.headers.get("X-Forwarded-For"):
             raise ApiError(404, "not_found")
         token = kumo.read_secret(kumo.INTERNAL_TOKEN)
-        if not token or not hmac.compare_digest(self.headers.get("X-NS8-Internal-Token", ""), token):
+        supplied = self.headers.get_all("X-NS8-Internal-Token") or []
+        if not token or len(supplied) != 1 or not hmac.compare_digest(supplied[0].encode(), token.encode()):
             raise ApiError(401, "unauthorized")
         settings = kumo.load_settings()
-        if parts == ["inbound"] and method == "POST":
+        if parts == ["managed-scan"] and method == "POST":
+            self.managed_scan(settings)
+        elif parts == ["inbound"] and method == "POST":
             raw = self.raw_body(inbound.MAX_MESSAGE_BYTES)
             rule = kumo.find_rule(settings, self.headers.get("X-NS8-Rule", ""))
             if not rule or rule["action"] not in kumo.STORING_ACTIONS:
@@ -389,6 +393,36 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, kumo.reverse_entry(settings, entry))
         else:
             raise ApiError(404, "not_found")
+
+    def managed_scan(self, settings):
+        if settings["scanner_mode"] == "disabled":
+            raise ApiError(503, "disabled")
+        if self.headers.get_all("Content-Type") != ["application/octet-stream"]:
+            raise ApiError(400, "invalid_body")
+        lengths = self.headers.get_all("Content-Length") or []
+        if (len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,8}", lengths[0]) or
+                self.headers.get_all("Transfer-Encoding")):
+            raise ApiError(400, "invalid_body")
+        length = int(lengths[0])
+        if length == 0 or length > settings["scanner_max_bytes"]:
+            raise ApiError(413, "size")
+        if not scanner.SLOTS.acquire(blocking=False):
+            raise ApiError(429, "busy")
+        try:
+            self.connection.settimeout(3)
+            raw = self.rfile.read(length)
+            if len(raw) != length:
+                raise ApiError(400, "invalid_body")
+            envelope = [(name, value) for name in scanner.ENVELOPE_HEADERS
+                        for value in self.headers.get_all(name, [])]
+            result = scanner.scan(settings, raw, envelope)
+        except (OSError, ValueError, TypeError):
+            raise ApiError(503, "scan_unavailable") from None
+        finally:
+            scanner.SLOTS.release()
+        if result not in ("pass", "reject", "defer"):
+            raise ApiError(503, result)
+        self.reply(200, {"verdict": result})
 
     # -- integration endpoints ----------------------------------------------
 

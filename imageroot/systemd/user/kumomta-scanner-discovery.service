@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh KumoMTA scanner endpoints
+
+[Service]
+Type=oneshot
+WorkingDirectory=%S/state
+EnvironmentFile=%S/state/environment
+TimeoutStartSec=8
+ExecStart=runagent kumomta-scanner refresh

@@ -19,6 +19,7 @@ import sys
 from urllib.parse import urlsplit
 import agent
 import kumomta_ns8 as kumo
+import kumomta_scanner as scanner
 
 agent.set_weight(os.path.basename(__file__), 0) # Validation step, no task progress at all
 
@@ -154,8 +155,10 @@ for rule in data.get("shaping", []):
     if rule.get("max_message_rate") and not kumo.RATE_RE.match(rule["max_message_rate"]):
         error("shaping", rule["max_message_rate"], "invalid_rate")
 for field in ("retry_interval", "max_age"):
-    if not kumo.DURATION_RE.match(settings[field]):
-        error(field, settings[field], "invalid_duration")
+    duration = settings[field]
+    parsed = kumo.DURATION_RE.fullmatch(duration)
+    if not parsed or (field == "retry_interval" and not parsed[1].strip("0")):
+        error(field, duration, "invalid_duration")
 
 # Webhook
 if settings["webhook_enabled"] and not settings["webhook_url"].startswith(("http://", "https://")):
@@ -297,6 +300,21 @@ elif any(r.get("reply_through") for r in current["inbound_rules"]):
 # Inbound store and ns8-parsedmarc (docs/inbound-api.md, docs/parsedmarc.md)
 if settings["inbound_spam_check"] and not settings["rspamd_url"]:
     error("inbound_spam_check", True, "rspamd_url_required")
+if settings["scanner_mode"] != "disabled":
+    if not settings["scanner_providers"]:
+        error("scanner_providers", [], "scanner_provider_required")
+    elif any(settings[key] != current[key] for key in
+             ("scanner_mode", "scanner_providers", "scanner_max_bytes")):
+        try:
+            providers = scanner.discover()
+            for uuid in settings["scanner_providers"]:
+                state = scanner.endpoint_state(
+                    settings, providers.get(uuid, {"state": "unavailable"}), scanner.binding(uuid),
+                )
+                if state != "available":
+                    error("scanner_providers", uuid, "scanner_" + state)
+        except Exception:
+            error("scanner_providers", [], "scanner_unavailable")
 for key in ("dmarc_reports_address", "tls_reports_address"):
     value = (settings[key] or "").strip()
     if value and not kumo.EMAIL_RE.match(value.lower()):

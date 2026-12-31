@@ -122,6 +122,110 @@
                 >
               </cv-select>
 
+              <h4 class="mg-bottom">{{ $t("forwarding.managed_scanner") }}</h4>
+              <cv-select
+                v-model="scanner_mode"
+                :label="$t('forwarding.scanner_mode')"
+                :helper-text="$t('forwarding.scanner_mode_helper')"
+                :disabled="busy"
+                class="mg-bottom maxwidth"
+              >
+                <cv-select-option
+                  v-for="mode in ['disabled', 'spam', 'antivirus']"
+                  :key="mode"
+                  :value="mode"
+                  >{{ $t("forwarding.scanner_mode_" + mode) }}</cv-select-option
+                >
+              </cv-select>
+              <template v-if="scanner_mode !== 'disabled'">
+                <NsInlineNotification
+                  v-if="scanner_mode === 'antivirus'"
+                  kind="info"
+                  :title="$t('forwarding.scanner_av_requirement')"
+                  :description="$t('forwarding.scanner_av_requirement_detail')"
+                  :showCloseButton="false"
+                  class="mg-bottom maxwidth"
+                />
+                <cv-select
+                  v-model="scanner_primary"
+                  :label="$t('forwarding.scanner_primary')"
+                  :disabled="busy || loading.listScanners"
+                  :invalid-message="error.scanner_providers"
+                  ref="scanner_providers"
+                  class="mg-bottom maxwidth"
+                >
+                  <cv-select-option value="">{{
+                    $t("forwarding.scanner_choose")
+                  }}</cv-select-option>
+                  <cv-select-option
+                    v-for="provider in scanners"
+                    :key="provider.uuid"
+                    :value="provider.uuid"
+                    >{{ scannerLabel(provider) }}</cv-select-option
+                  >
+                </cv-select>
+                <cv-select
+                  v-model="scanner_standby"
+                  :label="$t('forwarding.scanner_standby')"
+                  :helper-text="$t('forwarding.scanner_standby_helper')"
+                  :disabled="busy || loading.listScanners"
+                  class="mg-bottom maxwidth"
+                >
+                  <cv-select-option value="">{{
+                    $t("forwarding.scanner_none")
+                  }}</cv-select-option>
+                  <cv-select-option
+                    v-for="provider in scanners"
+                    :key="provider.uuid"
+                    :value="provider.uuid"
+                    >{{ scannerLabel(provider) }}</cv-select-option
+                  >
+                </cv-select>
+                <NsTextInput
+                  type="number"
+                  min="1024"
+                  max="10485760"
+                  v-model.number="scanner_max_bytes"
+                  :label="$t('forwarding.scanner_max_bytes')"
+                  :helper-text="$t('forwarding.scanner_max_bytes_helper')"
+                  :invalid-message="error.scanner_max_bytes"
+                  :disabled="busy"
+                  ref="scanner_max_bytes"
+                  class="mg-bottom maxwidth"
+                />
+                <p class="mg-bottom">
+                  {{ $t("forwarding.scanner_provision") }}
+                  <cv-link
+                    href="https://github.com/geniusdynamics/ns8-kumomta/blob/main/docs/managed-forwarding-scans.md"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    >{{ $t("forwarding.scanner_docs") }}</cv-link
+                  >
+                </p>
+                <NsInlineNotification
+                  v-if="error.listScanners || error.testScanner"
+                  kind="error"
+                  :title="$t('forwarding.managed_scanner')"
+                  :description="error.listScanners || error.testScanner"
+                  :showCloseButton="false"
+                  class="mg-bottom maxwidth"
+                />
+                <ul v-if="scannerSaved.length" class="mg-bottom">
+                  <li v-for="uuid in scannerSaved" :key="uuid">
+                    {{ scannerStatus(uuid) }}
+                  </li>
+                </ul>
+                <NsButton
+                  type="button"
+                  kind="tertiary"
+                  :disabled="busy || !scannerTestEnabled"
+                  :loading="loading.testScanner"
+                  @click="testScanner"
+                  class="mg-bottom"
+                  >{{ $t("action.test-managed-scanner") }}</NsButton
+                >
+              </template>
+
               <h4 class="mg-bottom">{{ $t("forwarding.inbound") }}</h4>
               <NsToggle
                 value="inboundSpamCheck"
@@ -314,6 +418,15 @@ export default {
       forward_max_received: 25,
       reply_domain: "",
       inbound_spam_check: false,
+      scanner_mode: "disabled",
+      scanner_primary: "",
+      scanner_standby: "",
+      scanner_max_bytes: 10485760,
+      scannerSaved: [],
+      scannerSavedMode: "disabled",
+      scannerSavedLimit: 10485760,
+      scanners: [],
+      scannerTests: {},
       inbound_retention_days: 30,
       inbound_max_attachment_mb: 10,
       dmarc_reports_address: "",
@@ -324,11 +437,17 @@ export default {
         getConfiguration: false,
         configureModule: false,
         listParsedmarc: false,
+        listScanners: false,
+        testScanner: false,
       },
       error: {
         getConfiguration: "",
         configureModule: "",
         listParsedmarc: "",
+        listScanners: "",
+        testScanner: "",
+        scanner_providers: "",
+        scanner_max_bytes: "",
         srs_domain: "",
         forward_arc_domain: "",
         forward_max_received: "",
@@ -346,6 +465,17 @@ export default {
     ...mapState(["instanceName", "core", "appName"]),
     busy() {
       return this.loading.getConfiguration || this.loading.configureModule;
+    },
+    scannerTestEnabled() {
+      return (
+        this.scanner_mode !== "disabled" &&
+        this.scannerSaved.length > 0 &&
+        this.scanner_mode === this.scannerSavedMode &&
+        this.scanner_primary === (this.scannerSaved[0] || "") &&
+        this.scanner_standby === (this.scannerSaved[1] || "") &&
+        this.scanner_max_bytes === this.scannerSavedLimit &&
+        !this.loading.testScanner
+      );
     },
     parsedmarcOptions() {
       const options = this.parsedmarcModules.map((m) => ({
@@ -397,6 +527,15 @@ export default {
         this.forward_max_received = c.forward_max_received || 25;
         this.reply_domain = c.reply_domain || "";
         this.inbound_spam_check = !!c.inbound_spam_check;
+        this.scanner_mode = this.scannerSavedMode =
+          c.scanner_mode || "disabled";
+        this.scannerSaved = c.scanner_providers || [];
+        this.scanner_primary = this.scannerSaved[0] || "";
+        this.scanner_standby = this.scannerSaved[1] || "";
+        this.scanner_max_bytes = this.scannerSavedLimit =
+          c.scanner_max_bytes || 10485760;
+        this.scannerTests = {};
+        this.listScanners();
         this.inbound_retention_days = c.inbound_retention_days || 30;
         this.inbound_max_attachment_mb = c.inbound_max_attachment_mb || 10;
         this.dmarc_reports_address = c.dmarc_reports_address || "";
@@ -426,8 +565,75 @@ export default {
       }
       this.loading.listParsedmarc = false;
     },
+    async listScanners() {
+      this.loading.listScanners = true;
+      this.error.listScanners = "";
+      try {
+        const out = await this.runModuleTask("list-scanner-providers");
+        this.scanners = out.providers || [];
+      } catch (failure) {
+        this.error.listScanners = this.taskErrorMessage(failure);
+      }
+      this.loading.listScanners = false;
+    },
+    scannerLabel(provider) {
+      const label = provider.module || provider.uuid;
+      return provider.tls_name ? `${label} (${provider.tls_name})` : label;
+    },
+    scannerStatus(uuid) {
+      const provider = this.scanners.find((item) => item.uuid === uuid);
+      const state =
+        this.scannerTests[uuid] ||
+        (provider && provider.state) ||
+        "unavailable";
+      return this.$t("forwarding.scanner_status", {
+        provider: this.scannerLabel(provider || { uuid }),
+        state: this.$t("forwarding.scanner_states." + state),
+      });
+    },
+    async testScanner() {
+      this.loading.testScanner = true;
+      this.error.testScanner = "";
+      this.scannerTests = {};
+      try {
+        const out = await this.runModuleTask("test-managed-scanner", {});
+        this.scannerTests = Object.fromEntries(
+          (out.providers || []).map((item) => [item.uuid, item.state])
+        );
+      } catch (failure) {
+        this.error.testScanner = this.taskErrorMessage(failure);
+      }
+      this.listScanners();
+      this.loading.testScanner = false;
+    },
     validate() {
       this.clearErrors(this);
+      if (this.scanner_mode !== "disabled") {
+        if (
+          !this.scanner_primary ||
+          this.scanner_primary === this.scanner_standby
+        ) {
+          this.error.scanner_providers = this.$t(
+            this.scanner_primary
+              ? "validation.scanner_distinct"
+              : "validation.scanner_provider_required"
+          );
+          this.focusElement("scanner_providers");
+          return false;
+        }
+        if (
+          !Number.isInteger(this.scanner_max_bytes) ||
+          this.scanner_max_bytes < 1024 ||
+          this.scanner_max_bytes > 10485760
+        ) {
+          this.error.scanner_max_bytes = this.$t("forwarding.range", {
+            min: 1024,
+            max: 10485760,
+          });
+          this.focusElement("scanner_max_bytes");
+          return false;
+        }
+      }
       const numbers = [
         ["forward_max_received", 5, 100],
         ["inbound_retention_days", 1, 365],
@@ -463,6 +669,7 @@ export default {
         forward_max_received: parseInt(this.forward_max_received, 10),
         reply_domain: this.reply_domain,
         inbound_spam_check: this.inbound_spam_check,
+        scanner_mode: this.scanner_mode,
         inbound_retention_days: parseInt(this.inbound_retention_days, 10),
         inbound_max_attachment_mb: parseInt(this.inbound_max_attachment_mb, 10),
         dmarc_reports_address: this.dmarc_reports_address,
@@ -470,6 +677,13 @@ export default {
         parsedmarc_module: this.parsedmarc_module,
         dns_publish: this.dns_publish,
       };
+      if (this.scanner_mode !== "disabled") {
+        data.scanner_providers = [
+          this.scanner_primary,
+          this.scanner_standby,
+        ].filter(Boolean);
+        data.scanner_max_bytes = this.scanner_max_bytes;
+      }
       try {
         await this.runModuleTask("configure-module", data, {
           title: this.$t("forwarding.saving"),

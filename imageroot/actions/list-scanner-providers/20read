@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+
+import json
+import sys
+
+import kumomta_ns8 as kumo
+import kumomta_scanner as scanner
+
+settings = kumo.load_settings()
+cached = scanner.snapshot()
+try:
+    providers = scanner.discover()
+except Exception:
+    providers = {}
+
+output = []
+for uuid in sorted(providers.keys() | set(settings["scanner_providers"])):
+    provider = providers.get(uuid, {})
+    credentials = scanner.binding(uuid)
+    selected = uuid in settings["scanner_providers"] and settings["scanner_mode"] != "disabled"
+    state = (scanner.endpoint_state(settings, cached.get(uuid, {"state": "unavailable"}), credentials)
+             if selected else provider.get("state", "unavailable"))
+    output.append({
+        "uuid": uuid, "module": provider.get("module", ""), "tls_name": provider.get("tls_name", ""),
+        "max_bytes": provider.get("max_bytes", 0), "av_mode": provider.get("av_mode", ""),
+        "credential_set": bool(credentials), "state": state,
+    })
+json.dump({"providers": output}, sys.stdout)

@@ -717,6 +717,24 @@
             "type": "boolean",
             "description": "Scan inbound mail of the rule domains with the Rspamd worker of rspamd_url: reject spam, never forward messages flagged as spam"
         },
+        "scanner_mode": {
+            "type": "string",
+            "enum": ["disabled", "spam", "antivirus"]
+        },
+        "scanner_providers": {
+            "type": "array",
+            "maxItems": 2,
+            "uniqueItems": true,
+            "items": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            }
+        },
+        "scanner_max_bytes": {
+            "type": "integer",
+            "minimum": 1024,
+            "maximum": 10485760
+        },
         "dmarc_reports_address": {
             "type": "string",
             "maxLength": 254,
